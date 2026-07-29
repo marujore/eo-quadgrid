@@ -2,7 +2,10 @@
 
 A single-file Python script that regenerates the Brazil Data Cube (BDC)
 hierarchical grids (`SM`/`MD`/`LG`, or any custom hierarchy), reproducing the
-exact math used by `cube_builder/grids.py`:
+exact math used by `cube_builder/grids.py`.
+
+The script is invoked as `gridgen.py` and can also replicate example grids from
+built-in presets such as `central_america` and `moz`.
 
 - Albers Equal Area (or Sinusoidal) projection
 - Same shared grid origin (`x_min_grid`/`y_max_grid`) across every level
@@ -37,27 +40,27 @@ Regenerate the 3 official BDC grids (`G`=LG, `H`=MD, `I`=SM) for Brazil,
 saved as GeoPackage in `./output`:
 
 ```bash
-python3 bdc_grid.py
+python3 gridgen.py
 ```
 
 Shapefile instead (or both formats):
 
 ```bash
-python3 bdc_grid.py --format shp
-python3 bdc_grid.py --format both
+python3 gridgen.py --format shp
+python3 gridgen.py --format both
 ```
 
 Custom EPSG label and output folder:
 
 ```bash
-python3 bdc_grid.py --epsg 100001 --outdir ./saida
+python3 gridgen.py --epsg 100001 --outdir ./saida
 ```
 
 Clip to a territory outline (so the result matches the official shapefiles
 tile-for-tile at the border, instead of a rectangular bbox):
 
 ```bash
-python3 bdc_grid.py --clip brasil.shp
+python3 gridgen.py --clip brasil.shp
 ```
 
 ---
@@ -67,8 +70,8 @@ python3 bdc_grid.py --clip brasil.shp
 Use a built-in preset:
 
 ```bash
-python3 bdc_grid.py --region brasil          # default
-python3 bdc_grid.py --region america_do_sul  # whole South America continent + nearby islands
+python3 gridgen.py --region brasil          # default
+python3 gridgen.py --region america_do_sul  # whole South America continent + nearby islands
 ```
 
 `america_do_sul` deliberately reuses Brazil's exact meridian/standard
@@ -79,7 +82,7 @@ and the bigger region just adds tiles around it.
 Or define your own area anywhere in the world:
 
 ```bash
-python3 bdc_grid.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
+python3 gridgen.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
 ```
 
 `--bbox`/`--meridian`/`--lat0`/`--lat1`/`--lat2`, when given, always take
@@ -100,7 +103,7 @@ than G walk backwards through the alphabet (`F, E, D, C, B, A`), levels
 doubling the tile size (1/4 the tiles) at each step:
 
 ```bash
-python3 bdc_grid.py --above 3
+python3 gridgen.py --above 3
 # generates: D (320m) -> E (160m) -> F (80m) -> G (40m) -> H -> I
 ```
 
@@ -117,7 +120,7 @@ way coarser ones are), so you define the full hierarchy yourself with
 `--level` — note it **replaces** the whole list, so repeat G/H/I too:
 
 ```bash
-python3 bdc_grid.py --region america_do_sul \
+python3 gridgen.py --region america_do_sul \
   --level G:40 --level H:20 --level I:10 \
   --level J:5 --level K:2.5 --level L:1.25 --level M:0.625
 ```
@@ -130,7 +133,7 @@ levels' resolutions must be a whole number (here always 2).
 BDC letter scheme:
 
 ```bash
-python3 bdc_grid.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
+python3 gridgen.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
 ```
 
 ---
@@ -167,8 +170,25 @@ numeric `dx+dy` suffix.
 Decode a tile code — parent and neighbors — without generating anything:
 
 ```bash
-python3 bdc_grid.py --tile-info 0001aa
+python3 gridgen.py --tile-info 0001aa
 ```
+
+---
+
+## Recreating example grids from the originals folder
+
+You can regenerate example grids from built-in presets without changing the
+default Brazil workflow:
+
+```bash
+python3 gridgen.py --replicate bdc
+python3 gridgen.py --replicate central_america
+python3 gridgen.py --replicate moz
+```
+
+When `--replicate` is used, the script applies the built-in region parameters
+for that preset and writes the outputs to `./output/<preset-name>` unless you
+pass `--outdir` explicitly.
 
 ---
 
@@ -193,6 +213,9 @@ python3 bdc_grid.py --tile-info 0001aa
 --outdir DIR         Output folder. Default: ./output
 --clip PATH          Vector file (shp/gpkg/geojson) to clip the grids by.
 --tile-info CODE     Decode a tile code (parent + neighbors) and exit.
+--replicate NAME
+                     Recreate an example grid from a built-in preset
+                     (bdc, central_america, moz).
 ```
 
 ---

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-bdc_grid.py — Gerador simples de grades hierárquicas no estilo Brazil Data Cube (BDC).
+gridgen.py — Gerador simples de grades hierárquicas no estilo Brazil Data Cube (BDC).
 
 O QUE ESTE SCRIPT FAZ
 ----------------------
@@ -69,39 +69,45 @@ DEPENDÊNCIAS
 
 USO BÁSICO (regera as 3 grades originais, salvando em GeoPackage)
 --------------------------------------------------------------
-    python bdc_grid.py
+    python gridgen.py
 
 Salvando como shapefile (ou nos dois formatos):
-    python bdc_grid.py --format shp
-    python bdc_grid.py --format both
+    python gridgen.py --format shp
+    python gridgen.py --format both
 
 Usando outro EPSG (rótulo da projeção customizada) e outra pasta de saída:
-    python bdc_grid.py --epsg 100001 --outdir ./saida
+    python gridgen.py --epsg 100001 --outdir ./saida
 
 Definindo seus próprios níveis (nome:resolução_em_metros), do mais grosso
 para o mais fino:
-    python bdc_grid.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
+    python gridgen.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
 
 Adicionando 3 níveis mais grossos que a LG (pirâmide para cima):
-    python bdc_grid.py --above 3
+    python gridgen.py --above 3
 
 Gerando para a América do Sul em vez do Brasil:
-    python bdc_grid.py --region america_do_sul
+    python gridgen.py --region america_do_sul
 
 Gerando em qualquer outra localidade do mundo (bbox West,South,East,North
 em graus, e o meridiano central da projeção):
-    python bdc_grid.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
+    python gridgen.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
 
 Recortando pelo território (opcional, para bater 100% com os shapefiles
 originais, que foram recortados pelo contorno do Brasil):
-    python bdc_grid.py --clip brasil.shp
+    python gridgen.py --clip brasil.shp
+
+Replicando uma grade exemplo a partir de um preset interno ou de um shapefile:
+    python gridgen.py --replicate central_america
+    python gridgen.py --replicate moz
+    python gridgen.py --replicate ./originais/central_america/Central_America_LG.shp
 
 Consultando um tile (contenção / vizinhos):
-    python bdc_grid.py --tile-info 00011101
+    python gridgen.py --tile-info 00011101
 """
 import argparse
 import math
 import os
+from pathlib import Path
 
 import geopandas as gpd
 import pyproj
@@ -166,6 +172,35 @@ REGIONS = {
     ),
 }
 DEFAULT_REGION = "brasil"
+
+REPLICATE_PRESETS = {
+    "bdc": {
+        "name": "bdc",
+        "bbox": (-73.98318215899995, -33.75117799399993,
+                 -28.847770352999916, 5.269580833000035),
+        "meridian": -54.0,
+        "lat0": -12.0,
+        "lat1": -2.0,
+        "lat2": -22.0,
+        "levels": [("BDC_LG", 40), ("BDC_MD", 20), ("BDC_SM", 10)],
+    },
+    "central_america": {
+        "name": "central_america",
+        "bbox": (-95.0, 5.0, -75.0, 25.0),
+        "meridian": -85.0,
+        "lat0": 12.0,
+        "lat1": 2.0,
+        "lat2": 22.0,
+    },
+    "moz": {
+        "name": "moz",
+        "bbox": (30.0, -27.0, 42.0, -10.0),
+        "meridian": 35.0,
+        "lat0": -18.0,
+        "lat1": -10.0,
+        "lat2": -26.0,
+    },
+}
 
 # Constantes derivadas da região padrão (Brasil), usadas como default quando
 # generate_grids() é chamado diretamente (fora da CLI) ou quando nenhuma
@@ -531,6 +566,28 @@ def save_grid(gdf, name, outdir, fmt, epsg):
         gdf.to_file(gpkg_path, driver="GPKG", layer=name)
 
 
+def resolve_replicate_source(spec, base_dir=None):
+    """Resolve um preset interno para uma fonte de replicação."""
+    if not spec:
+        return None
+
+    if spec in REPLICATE_PRESETS:
+        preset = REPLICATE_PRESETS[spec]
+        return {
+            "name": preset["name"],
+            "preset": spec,
+            "bbox": preset.get("bbox"),
+            "meridian": preset.get("meridian"),
+            "lat0": preset.get("lat0"),
+            "lat1": preset.get("lat1"),
+            "lat2": preset.get("lat2"),
+            "levels": preset.get("levels"),
+        }
+
+    available = ", ".join(sorted(REPLICATE_PRESETS))
+    raise ValueError(f"Preset de replicação desconhecido: {spec}. Use um destes: {available}")
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -593,7 +650,8 @@ def main():
                      help="Rótulo/identificador da projeção (não precisa ser um "
                           "EPSG oficial registrado, igual ao esquema da BDC).")
     ap.add_argument("--format", choices=["shp", "gpkg", "both"], default="gpkg")
-    ap.add_argument("--outdir", default="./output")
+    ap.add_argument("--outdir", default=None,
+                     help="Pasta de saída. Padrão: ./output ou ./output/<preset>")
     ap.add_argument("--clip", default=None,
                      help="Vetor (shp/gpkg/geojson) para recortar as grades "
                           "(ex.: contorno do Brasil), reproduzindo exatamente "
@@ -601,10 +659,20 @@ def main():
     ap.add_argument("--tile-info", default=None,
                      help="Não gera nada: apenas decodifica um código de tile "
                           "e mostra pai/vizinhos.")
+    ap.add_argument("--replicate", default=None,
+                     help="Replica uma grade exemplo a partir de um preset interno "
+                          "(bdc, central_america, moz).")
     args = ap.parse_args()
 
     levels = args.levels if args.levels else DEFAULT_LEVELS
     levels = add_levels_above(levels, args.above)
+
+    replicate_source = None
+    if args.replicate:
+        replicate_source = resolve_replicate_source(args.replicate, base_dir=os.getcwd())
+
+    if args.replicate and not args.levels and replicate_source and replicate_source.get("levels"):
+        levels = replicate_source["levels"]
 
     if args.tile_info:
         factors = []
@@ -618,14 +686,32 @@ def main():
         print("vizinhos:", get_neighbors(args.tile_info, factors))
         return
 
-    region = REGIONS[args.region or DEFAULT_REGION]
-    bbox = tuple(args.bbox) if args.bbox is not None else tuple(region["bbox"])
-    meridian = args.meridian if args.meridian is not None else region["meridian"]
-    lat0 = args.lat0 if args.lat0 is not None else region["lat0"]
-    lat1 = args.lat1 if args.lat1 is not None else region["lat1"]
-    lat2 = args.lat2 if args.lat2 is not None else region["lat2"]
-    origin_region_name = region.get("origin_region")
-    origin_bbox = REGIONS[origin_region_name]["bbox"] if origin_region_name else None
+    if args.replicate and args.bbox is None and args.region is None and args.meridian is None and args.lat0 is None and args.lat1 is None and args.lat2 is None:
+        if replicate_source and replicate_source.get("bbox") is not None:
+            bbox = tuple(replicate_source["bbox"])
+            meridian = replicate_source.get("meridian", DEFAULT_MERIDIAN)
+            lat0 = replicate_source.get("lat0", DEFAULT_LAT0)
+            lat1 = replicate_source.get("lat1", DEFAULT_LAT1)
+            lat2 = replicate_source.get("lat2", DEFAULT_LAT2)
+            origin_bbox = None
+        else:
+            raise ValueError("O preset de replicação não contém parâmetros de região válidos.")
+    else:
+        region = REGIONS[args.region or DEFAULT_REGION]
+        bbox = tuple(args.bbox) if args.bbox is not None else tuple(region["bbox"])
+        meridian = args.meridian if args.meridian is not None else region["meridian"]
+        lat0 = args.lat0 if args.lat0 is not None else region["lat0"]
+        lat1 = args.lat1 if args.lat1 is not None else region["lat1"]
+        lat2 = args.lat2 if args.lat2 is not None else region["lat2"]
+        origin_region_name = region.get("origin_region")
+        origin_bbox = REGIONS[origin_region_name]["bbox"] if origin_region_name else None
+
+    outdir = args.outdir
+    if outdir is None:
+        if replicate_source is not None:
+            outdir = os.path.join("./output", replicate_source["name"])
+        else:
+            outdir = "./output"
 
     grids, grid_crs, epsg = generate_grids(
         levels, bbox=bbox, meridian=meridian,
@@ -634,8 +720,8 @@ def main():
         lat0=lat0, lat1=lat1, lat2=lat2, origin_bbox=origin_bbox)
 
     for name, gdf in grids.items():
-        save_grid(gdf, name, args.outdir, args.format, epsg)
-        print(f"{name}: {len(gdf)} tiles -> {args.outdir}/{name}.*")
+        save_grid(gdf, name, outdir, args.format, epsg)
+        print(f"{name}: {len(gdf)} tiles -> {outdir}/{name}.*")
 
 
 if __name__ == "__main__":
