@@ -1,558 +1,321 @@
 #!/usr/bin/env python3
 """
-gridgen.py — Gerador simples de grades hierárquicas no estilo Brazil Data Cube (BDC).
+gridgen.py — Gerador de grade hierárquica (quadtree) compatível com a BDC.
 
 O QUE ESTE SCRIPT FAZ
 ----------------------
-Regera as grades BDC_SM_V2, BDC_MD_V2 e BDC_LG_V2 (ou qualquer outra combinação
-hierárquica que você definir), reproduzindo exatamente a matemática usada pelo
-cube-builder (arquivo cube_builder/grids.py):
+Gera uma grade hierárquica do tipo quadtree na projeção da BDC (Albers Equal
+Area do Brasil, rótulo EPSG 10857), cobrindo a área delimitada por um vetor
+de limite — por padrão a zona South America (SA) do Equi7Grid
+(Limits/equi7_sa_zone.gpkg). Só o BBOX do limite, já projetado na Albers da
+BDC, é usado para definir a extensão; a grade pode passar desse bbox (os
+tiles são sempre inteiros).
 
-    - projeção Albers Equal Area (ou Sinusoidal)
-    - mesma origem de grade (x_min_grid / y_max_grid) para todos os níveis
-    - tile_size = resolução (m/pixel) x shape (pixels)
+GARANTIA DE COMPATIBILIDADE COM A BDC
+-------------------------------------
+Três níveis da quadtree são geometricamente IDÊNTICOS às grades oficiais
+BDC_LG_V2, BDC_MD_V2 e BDC_SM_V2 (mesmos vértices, mesma origem):
 
-NOMENCLATURA HIERÁRQUICA (a parte nova pedida)
------------------------------------------------
-Os NÍVEIS (datasets/arquivos) usam letra única, com "G" como âncora (a
-antiga LG): H=MD, I=SM, e assim por diante para níveis mais finos que você
-definir manualmente com --level. Níveis mais GROSSOS que G (--above) usam
-letras anteriores: F, E, D, C, B, A (veja a seção --above abaixo).
+    LG = 40 m x 10560 px = 422400 m
+    MD = 20 m x 10560 px = 211200 m
+    SM = 10 m x 10560 px = 105600 m
 
-Já o CÓDIGO de cada tile individual é outra coisa: o nível mais "grosso"
-sendo gerado (o nível raiz desta execução, seja G ou o topo de um --above)
-recebe um código numérico "{ix}{iy}" com a largura mínima que caiba todos
-os tiles raiz gerados (ex.: só 4 tiles raiz -> 1 dígito cada -> "00", "01",
-"10", "11"; centenas de tiles raiz -> 2+ dígitos cada).
+Isso funciona porque o tile raiz da quadtree é ancorado num vértice da malha
+LG oficial (origem BDC_ORIGIN) e tem lado LG x 2^k. Cada subdivisão por 2
+cai então exatamente sobre a malha LG, e depois sobre MD e SM (LG/2, LG/4).
 
-Cada nível mais fino apenas ACRESCENTA 1 letra (a-z) ao código do pai,
-indicando em qual das 4 sub-células (2x2) ele está:
+NÍVEIS
+------
+    Z00            1 tile raiz (lado LG x 2^k, k mínimo que cobre o bbox)
+    Z01 .. Z(k-1)  níveis intermediários (cada um divide o anterior em 2x2)
+    Z(k)_LG        idêntico à BDC_LG_V2
+    Z(k+1)_MD      idêntico à BDC_MD_V2
+    Z(k+2)_SM      idêntico à BDC_SM_V2
+    Z(k+3)...      níveis mais finos opcionais (--finer N: 5 m, 2.5 m, ...)
 
-    parent_code + "letra"                   -> ex: "0111b"
+Para o limite Equi7 SA, k = 5 (raiz de 32 x 32 tiles LG = 13516.8 km), logo
+LG = Z05, MD = Z06, SM = Z07.
 
-A letra codifica o par (dx, dy) ∈ {0, 1} de qual sub-célula é (dx + dy*fator,
-indexado no alfabeto a-z). Isso quer dizer que, só de olhar a string, você
-já sabe:
+NOMENCLATURA DOS TILES (quadkey)
+--------------------------------
+Código = prefixo da zona + quadkey, 1 dígito (0-3) por nível abaixo da raiz:
 
-    - CONTENÇÃO: "0111b".startswith("0111")  -> está dentro do tile "0111"
-    - VIZINHANÇA: basta decodificar (ix, iy) e comparar com ix±1, iy±1
-      (função get_neighbors faz isso automaticamente)
+    0 = NW   1 = NE
+    2 = SW   3 = SE
 
-O código cresce só 1 caractere por nível abaixo do raiz, mesmo empilhando
-muitos níveis com --above.
+    SA            <- raiz (Z00)
+    SA2           <- Z01, quadrante sudoeste da raiz
+    SA21303       <- Z05 (LG)
+    SA2130312     <- Z07 (SM)
 
-Fatores (filhos por eixo) maiores que 5 (raro; a maioria dos casos usa
-fator 2) não cabem em 1 letra só (5x5=25 <= 26 letras do alfabeto) e caem de
-volta no esquema numérico "dx+dy" de largura fixa.
-
-NÍVEIS MAIS GROSSOS QUE A G (pirâmide tipo quadtree: 1, 4, 16, 64... tiles)
-----------------------------------------------------------------------------
-Use --above N para inserir automaticamente N níveis acima do primeiro nível
-que você definiu, dobrando o tamanho do tile a cada passo (1/4 dos tiles a
-cada nível acima). Ex.: com a G (40) como base e --above 3, o script cria
-D (320) -> E (160) -> F (80) -> G (40) -> H -> I. Quanto mais --above, mais
-perto de "1 único tile cobrindo toda a região" fica o topo (e mais curto
-fica o código do nível raiz, já que a largura numérica se ajusta ao número
-de tiles raiz).
-
-REGIÃO / LOCALIDADE (Brasil, América do Sul, ou qualquer outro lugar)
-----------------------------------------------------------------------
-Use --region {brasil, america_do_sul} para usar um bbox/meridiano/paralelos
-padrões e prontos, ou defina os seus com --bbox / --meridian / --lat0
---lat1 --lat2 (só usados na projeção "aea") para gerar a grade em qualquer
-país ou continente. --bbox, se informado, sempre tem prioridade sobre
---region.
+O comprimento do quadkey é o próprio nível; o pai é o código sem o último
+dígito; contenção é prefixo ("SA2130312".startswith("SA21303")). Nos níveis
+LG/MD/SM o atributo `bdc_tile` guarda também o nome oficial BDC ("hhhvvv")
+quando o tile existe no esquema original (índices 0..999).
 
 DEPENDÊNCIAS
 ------------
     pip install geopandas shapely pyproj
 
-USO BÁSICO (regera as 3 grades originais, salvando em GeoPackage)
---------------------------------------------------------------
-    python gridgen.py
-
-Salvando como shapefile (ou nos dois formatos):
-    python gridgen.py --format shp
-    python gridgen.py --format both
-
-Usando outro EPSG (rótulo da projeção customizada) e outra pasta de saída:
-    python gridgen.py --epsg 100001 --outdir ./saida
-
-Definindo seus próprios níveis (nome:resolução_em_metros), do mais grosso
-para o mais fino:
-    python gridgen.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
-
-Adicionando 3 níveis mais grossos que a LG (pirâmide para cima):
-    python gridgen.py --above 3
-
-Gerando para a América do Sul em vez do Brasil:
-    python gridgen.py --region america_do_sul
-
-Gerando em qualquer outra localidade do mundo (bbox West,South,East,North
-em graus, e o meridiano central da projeção):
-    python gridgen.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
-
-Recortando pelo território (opcional, para bater 100% com os shapefiles
-originais, que foram recortados pelo contorno do Brasil):
-    python gridgen.py --clip brasil.shp
-
-Replicando uma grade exemplo a partir de um preset interno ou de um shapefile:
-    python gridgen.py --replicate central_america
-    python gridgen.py --replicate moz
-    python gridgen.py --replicate ./originais/central_america/Central_America_LG.shp
-
-Consultando um tile (contenção / vizinhos):
-    python gridgen.py --tile-info 00011101
+USO
+---
+    python gridgen.py                               # Equi7 SA, Z00..Z07, GeoPackage
+    python gridgen.py --format shp --outdir ./saida
+    python gridgen.py --finer 2                     # + Z08 (5 m) e Z09 (2.5 m)
+    python gridgen.py --clip-to-limit               # só tiles que tocam o polígono
+    python gridgen.py --limit outro_limite.gpkg --prefix XX
+    python gridgen.py --bbox -74 -34 -28 6 --prefix BR
+    python gridgen.py --tile-info SA2130312         # decodifica um tile
 """
 import argparse
 import math
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
 import pyproj
-from shapely.geometry import Polygon
+import shapely
+from shapely.geometry import Polygon, box
 
 # --------------------------------------------------------------------------
-# Parâmetros padrão = os mesmos usados para gerar BDC_SM_V2 / BDC_MD_V2 / BDC_LG_V2
+# Constantes da grade BDC (as mesmas de BDC_SM_V2 / BDC_MD_V2 / BDC_LG_V2)
 # --------------------------------------------------------------------------
-DEFAULT_PROJECTION = "aea"          # "aea" (Albers) ou "sinu" (Sinusoidal)
-DEFAULT_SHAPE = (10560, 10560)      # pixels de referência (largura, altura)
-DEFAULT_EPSG = 10857
-# nome:resolução(m/pixel), do mais GROSSO (raiz) para o mais FINO.
-# Nomenclatura em letra única, com "G" (a antiga LG) como âncora: níveis
-# mais GROSSOS que G usam letras anteriores (F, E, D, ... — ver
-# add_levels_above/--above) e níveis mais FINOS usam letras seguintes
-# (H=MD, I=SM, J, K, ... se você definir mais níveis finos manualmente
-# com --level).
-DEFAULT_LEVELS = [("G", 40), ("H", 20), ("I", 10)]
+BDC_PROJ4 = ("+proj=aea +lat_0=-12 +lon_0=-54 +lat_1=-2 +lat_2=-22 "
+             "+x_0=5000000 +y_0=10000000 +ellps=GRS80 +units=m +no_defs")
+BDC_CRS = pyproj.CRS.from_proj4(BDC_PROJ4)
+BDC_EPSG = 10857
+BDC_SHAPE = 10560  # pixels por tile (largura = altura)
 
-# Resolução (m/pixel) usada SÓ para ancorar a origem da grade (compute_grid_origin
-# usa isso para achar o "tile de referência" centrado no ponto (meridiano, lat0)
-# e daí descontar meio tile). É a resolução da antiga BDC_SM_V2 (I), a mesma
-# usada quando a grade oficial original foi gerada — por isso é uma constante
-# FIXA, e não "a resolução do nível mais fino que eu pedi agora": se ela
-# seguisse os --level do usuário, pedir um nível mais fino que I (J, K, ...)
-# mudaria esse deslocamento de meio tile e desalinharia TODOS os níveis,
-# inclusive G, em relação à grade oficial (foi exatamente esse bug que
-# aconteceu ao gerar G..M — G saiu deslocado por causa do M).
-ORIGIN_REF_RES = 10.0
+# Canto superior-esquerdo (x_min_grid, y_max_grid) compartilhado pelas grades
+# BDC_*_V2. É o valor calculado por cube_builder/grids.py para o bbox do
+# Brasil (tile LG "000002" começa em x=2624000, y_top=11953600-2*422400).
+BDC_ORIGIN = (2624000.0, 11953600.0)
 
-SRC_CRS = "+proj=longlat +ellps=GRS80 +no_defs"
+# nome, resolução (m/pixel) — do mais grosso para o mais fino
+BDC_LEVELS = (("LG", 40.0), ("MD", 20.0), ("SM", 10.0))
+LG_TILE = BDC_LEVELS[0][1] * BDC_SHAPE  # 422400 m
 
-# Presets de região: bbox (w, s, e, n em graus) + parâmetros da Albers
-# (meridiano central e paralelos padrão -1 e -2). --bbox / --meridian / --lat0
-# / --lat1 / --lat2 sempre podem ser informados manualmente para gerar a
-# grade em qualquer outro país ou continente.
-#
-# "america_do_sul" usa DE PROPÓSITO o mesmo meridiano/lat0/lat1/lat2 do
-# "brasil": meridiano/paralelos diferentes mudam a projeção inteira (outra
-# origem, outros eixos), então as células deixam de coincidir com as da
-# BDC_LG_V2 original. Mantendo os mesmos parâmetros, só o bbox cresce e a
-# grade da América do Sul é uma extensão exata da grade do Brasil (mesmas
-# células, mesma origem compartilhada), não uma grade nova.
-REGIONS = {
-    "brasil": dict(
-        bbox=(-73.98318215899995, -33.75117799399993,
-              -28.847770352999916, 5.269580833000035),
-        meridian=-54.0, lat0=-12.0, lat1=-2.0, lat2=-22.0,
-    ),
-    "america_do_sul": dict(
-        # Continente inteiro + ilhas próximas: Galápagos/Equador (~-91.6W)
-        # a oeste, Diego Ramírez/extremo sul do Chile (~-56.5S) ao sul,
-        # arquipélago de São Pedro e São Paulo (~-29.3W) a leste, com
-        # margem extra em cada direção.
-        bbox=(-92.0, -58.0, -25.0, 14.0),
-        meridian=-54.0, lat0=-12.0, lat1=-2.0, lat2=-22.0,
-        # ancora a origem da grade no bbox do Brasil (não no próprio bbox,
-        # maior) para que os vértices de TODOS os níveis, inclusive o raiz
-        # (LG), coincidam exatamente com os da BDC_LG_V2/MD/SM originais.
-        # Veja compute_grid_origin() para o porquê disso ser necessário.
-        origin_region="brasil",
-    ),
-}
-DEFAULT_REGION = "brasil"
+DEFAULT_LIMIT = Path(__file__).resolve().parent / "Limits" / "equi7_sa_zone.gpkg"
+DEFAULT_PREFIX = "Q"
 
-REPLICATE_PRESETS = {
-    "bdc": {
-        "name": "bdc",
-        "bbox": (-73.98318215899995, -33.75117799399993,
-                 -28.847770352999916, 5.269580833000035),
-        "meridian": -54.0,
-        "lat0": -12.0,
-        "lat1": -2.0,
-        "lat2": -22.0,
-        "levels": [("BDC_LG", 40), ("BDC_MD", 20), ("BDC_SM", 10)],
-    },
-    "central_america": {
-        "name": "central_america",
-        "bbox": (-95.0, 5.0, -75.0, 25.0),
-        "meridian": -85.0,
-        "lat0": 12.0,
-        "lat1": 2.0,
-        "lat2": 22.0,
-    },
-    "moz": {
-        "name": "moz",
-        "bbox": (30.0, -27.0, 42.0, -10.0),
-        "meridian": 35.0,
-        "lat0": -18.0,
-        "lat1": -10.0,
-        "lat2": -26.0,
-    },
-}
+# Densificação (graus) do limite antes de projetar: lados retos em lon/lat
+# viram curvas na Albers, e o bbox projetado precisa enxergar essas curvas.
+DENSIFY_DEG = 0.1
 
-# Constantes derivadas da região padrão (Brasil), usadas como default quando
-# generate_grids() é chamado diretamente (fora da CLI) ou quando nenhuma
-# --region/--bbox/--meridian/--lat0/--lat1/--lat2 é informada.
-DEFAULT_BBOX = REGIONS[DEFAULT_REGION]["bbox"]
-DEFAULT_MERIDIAN = REGIONS[DEFAULT_REGION]["meridian"]
-DEFAULT_LAT0 = REGIONS[DEFAULT_REGION]["lat0"]
-DEFAULT_LAT1 = REGIONS[DEFAULT_REGION]["lat1"]
-DEFAULT_LAT2 = REGIONS[DEFAULT_REGION]["lat2"]
+QUAD_DIRS = {"0": "NW", "1": "NE", "2": "SW", "3": "SE"}
 
 
 # --------------------------------------------------------------------------
-# Projeção
+# Quadkey
 # --------------------------------------------------------------------------
-def build_proj4(projection: str, meridian: float, lat0: float = -12.0,
-                 lat1: float = -2.0, lat2: float = -22.0) -> str:
-    """Monta a string proj4 da grade (Albers ou Sinusoidal), centrada no meridiano.
-    lat0/lat1/lat2 (latitude de origem e paralelos padrão) só valem para 'aea' e
-    devem ser ajustados para a região de interesse (os padrões são os do Brasil)."""
-    if projection == "aea":
-        return (f"+proj=aea +lat_0={lat0} +lon_0={meridian} +lat_1={lat1} +lat_2={lat2} "
-                 f"+x_0=5000000 +y_0=10000000 +ellps=GRS80 +units=m +no_defs")
-    if projection == "sinu":
-        return (f"+proj=sinu +lon_0={meridian} +x_0=0 +y_0=0 "
-                 f"+a=6371007.181 +b=6371007.181 +units=m +no_defs")
-    raise ValueError("projection deve ser 'aea' ou 'sinu'")
+def quadkey(col, row, level):
+    """(col, row) no nível `level` -> quadkey de `level` dígitos (0-3).
+    row cresce para o SUL (de cima para baixo), como na BDC."""
+    digits = []
+    for i in range(level, 0, -1):
+        mask = 1 << (i - 1)
+        digits.append(str((1 if col & mask else 0) + (2 if row & mask else 0)))
+    return "".join(digits)
 
 
-def tag_epsg_in_prj(shp_path: str, epsg: int):
-    """Insere um AUTHORITY["EPSG","<epsg>"] customizado no .prj gerado, do mesmo
-    jeito que os arquivos originais da BDC trazem (rótulo/identificador interno,
-    não precisa existir de fato no registro oficial do EPSG)."""
+def parse_quadkey(qk):
+    """Inverso de quadkey(): devolve (col, row, level)."""
+    col = row = 0
+    for c in qk:
+        if c not in QUAD_DIRS:
+            raise ValueError(f"Dígito de quadkey inválido: {c!r}")
+        d = int(c)
+        col = col * 2 + (d & 1)
+        row = row * 2 + (d >> 1)
+    return col, row, len(qk)
+
+
+def split_code(code):
+    """Separa "SA2130312" em ("SA", "2130312")."""
+    i = next((k for k in range(len(code) - 1, -1, -1) if code[k] not in QUAD_DIRS), -1) + 1
+    return code[:i], code[i:]
+
+
+# --------------------------------------------------------------------------
+# Definição da grade
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class QuadGrid:
+    """Quadtree ancorada na malha LG da BDC.
+
+    root_x, root_y: canto superior-esquerdo do tile raiz (em um vértice LG)
+    lg_depth: nível da quadtree que coincide com a LG (raiz = LG x 2^lg_depth)
+    """
+    root_x: float
+    root_y: float
+    lg_depth: int
+    prefix: str = DEFAULT_PREFIX
+    finer: int = 0
+
+    @classmethod
+    def from_extent(cls, bounds, prefix=DEFAULT_PREFIX, finer=0):
+        """Menor raiz (LG x 2^k) alinhada à malha LG que cobre `bounds`
+        (xmin, ymin, xmax, ymax, em metros na projeção BDC), centrada no
+        intervalo de tiles LG necessário."""
+        xmin, ymin, xmax, ymax = bounds
+        x0, y0 = BDC_ORIGIN
+        h0 = math.floor((xmin - x0) / LG_TILE)
+        h1 = math.ceil((xmax - x0) / LG_TILE)   # exclusivo
+        v0 = math.floor((y0 - ymax) / LG_TILE)
+        v1 = math.ceil((y0 - ymin) / LG_TILE)   # exclusivo
+        nh, nv = h1 - h0, v1 - v0
+        depth = (max(nh, nv, 1) - 1).bit_length()  # ceil(log2(n))
+        n = 1 << depth
+        root_h = h0 - (n - nh) // 2
+        root_v = v0 - (n - nv) // 2
+        return cls(x0 + root_h * LG_TILE, y0 - root_v * LG_TILE, depth, prefix, finer)
+
+    # níveis -------------------------------------------------------------
+    @property
+    def max_level(self):
+        return self.lg_depth + len(BDC_LEVELS) - 1 + self.finer
+
+    def bdc_alias(self, level):
+        i = level - self.lg_depth
+        return BDC_LEVELS[i][0] if 0 <= i < len(BDC_LEVELS) else None
+
+    def level_name(self, level):
+        alias = self.bdc_alias(level)
+        return f"Z{level:02d}" + (f"_{alias}" if alias else "")
+
+    def tile_size(self, level):
+        return LG_TILE * 2.0 ** (self.lg_depth - level)
+
+    def resolution(self, level):
+        return BDC_LEVELS[0][1] * 2.0 ** (self.lg_depth - level)
+
+    # tiles --------------------------------------------------------------
+    def code(self, col, row, level):
+        return self.prefix + quadkey(col, row, level)
+
+    def decode(self, code):
+        prefix, qk = split_code(code)
+        if prefix != self.prefix:
+            raise ValueError(f"Prefixo {prefix!r} diferente do da grade ({self.prefix!r})")
+        return parse_quadkey(qk)
+
+    def tile_bounds(self, col, row, level):
+        size = self.tile_size(level)
+        x1 = self.root_x + col * size
+        y1 = self.root_y - row * size
+        return x1, y1 - size, x1 + size, y1
+
+    def tile_polygon(self, col, row, level):
+        x1, y2, x2, y1 = self.tile_bounds(col, row, level)
+        return Polygon([(x1, y2), (x2, y2), (x2, y1), (x1, y1), (x1, y2)])
+
+    def tile_range(self, level, bounds):
+        """(c0, c1, r0, r1), inclusivos, dos tiles de `level` que intersectam
+        `bounds` (só a área, bordas apenas encostando não contam)."""
+        xmin, ymin, xmax, ymax = bounds
+        size = self.tile_size(level)
+        last = (1 << level) - 1
+        c0 = max(0, math.floor((xmin - self.root_x) / size))
+        c1 = min(last, math.ceil((xmax - self.root_x) / size) - 1)
+        r0 = max(0, math.floor((self.root_y - ymax) / size))
+        r1 = min(last, math.ceil((self.root_y - ymin) / size) - 1)
+        return c0, c1, r0, r1
+
+    def bdc_tile(self, col, row, level):
+        """Nome oficial BDC ("hhhvvv") do tile, nos níveis LG/MD/SM. None se o
+        nível não é BDC ou se os índices caem fora do esquema de 3 dígitos
+        (tiles a oeste/norte da origem da BDC_*_V2)."""
+        if self.bdc_alias(level) is None:
+            return None
+        size = self.tile_size(level)
+        x1, _, _, y1 = self.tile_bounds(col, row, level)
+        h = round((x1 - BDC_ORIGIN[0]) / size)
+        v = round((BDC_ORIGIN[1] - y1) / size)
+        if 0 <= h <= 999 and 0 <= v <= 999:
+            return f"{h:03d}{v:03d}"
+        return None
+
+    def neighbors(self, col, row, level):
+        last = (1 << level) - 1
+        out = []
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dc == 0 and dr == 0:
+                    continue
+                c, r = col + dc, row + dr
+                if 0 <= c <= last and 0 <= r <= last:
+                    out.append(self.code(c, r, level))
+        return out
+
+
+# --------------------------------------------------------------------------
+# Limite / extensão
+# --------------------------------------------------------------------------
+def _to_bdc(geom, crs):
+    geom = shapely.segmentize(geom, DENSIFY_DEG) if pyproj.CRS(crs).is_geographic else geom
+    return gpd.GeoSeries([geom], crs=crs).to_crs(BDC_CRS).iloc[0]
+
+
+def read_limit(path):
+    """Lê o vetor de limite -> (geometria na projeção BDC, nome sugerido p/ prefixo)."""
+    gdf = gpd.read_file(path)
+    if gdf.crs is None:
+        raise ValueError(f"{path} não tem CRS definido")
+    name = None
+    if len(gdf) == 1 and "name" in gdf.columns and isinstance(gdf["name"].iloc[0], str):
+        name = gdf["name"].iloc[0]
+    return _to_bdc(gdf.geometry.union_all(), gdf.crs), name
+
+
+def bbox_limit(w, s, e, n):
+    """bbox em lon/lat (WGS84) -> geometria na projeção BDC."""
+    return _to_bdc(box(w, s, e, n), "EPSG:4326")
+
+
+# --------------------------------------------------------------------------
+# Geração
+# --------------------------------------------------------------------------
+def generate_grids(grid, extent_bounds, clip_geom=None):
+    """Gera todos os níveis Z00..max_level. Cada nível contém os tiles que
+    intersectam `extent_bounds` (bbox na projeção BDC) e, se informado,
+    `clip_geom`. Devolve {nome_do_nivel: GeoDataFrame}."""
+    results = {}
+    for level in range(grid.max_level + 1):
+        c0, c1, r0, r1 = grid.tile_range(level, extent_bounds)
+        is_bdc = grid.bdc_alias(level) is not None
+        rows = []
+        for row in range(r0, r1 + 1):
+            for col in range(c0, c1 + 1):
+                code = grid.code(col, row, level)
+                rec = {"tile": code, "parent": code[:-1] if level else "",
+                       "level": level, "col": col, "row": row,
+                       "res_m": grid.resolution(level)}
+                if is_bdc:
+                    rec["bdc_tile"] = grid.bdc_tile(col, row, level)
+                rec["geometry"] = grid.tile_polygon(col, row, level)
+                rows.append(rec)
+        gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=BDC_CRS)
+        if clip_geom is not None:
+            gdf = gdf[gdf.intersects(clip_geom)].reset_index(drop=True)
+        results[grid.level_name(level)] = gdf
+    return results
+
+
+# --------------------------------------------------------------------------
+# Saída
+# --------------------------------------------------------------------------
+def tag_epsg_in_prj(shp_path, epsg):
+    """Insere AUTHORITY["EPSG","<epsg>"] no .prj, como nos arquivos originais
+    da BDC (rótulo interno, não precisa existir no registro oficial)."""
     prj_path = os.path.splitext(shp_path)[0] + ".prj"
     if not os.path.exists(prj_path):
         return
-    with open(prj_path, "r") as f:
+    with open(prj_path) as f:
         wkt = f.read().strip()
     if wkt.endswith("]"):
-        wkt = wkt[:-1] + f', AUTHORITY["EPSG","{epsg}"]]'
         with open(prj_path, "w") as f:
-            f.write(wkt)
-
-
-# --------------------------------------------------------------------------
-# Cálculo da origem comum da grade (compartilhada por todos os níveis)
-# --------------------------------------------------------------------------
-def compute_grid_origin(bbox, meridian, ref_tile_size, transformer, lat0=-12.0,
-                         origin_bbox=None):
-    """Reproduz fielmente a lógica de cube_builder/grids.py::create_grids
-    para achar (x_min_grid, y_max_grid) — o mesmo ponto de origem usado por
-    TODOS os níveis da hierarquia.
-
-    origin_bbox: bbox usado só para ANCORAR a origem (x_min_grid/y_max_grid).
-    Por padrão é o próprio `bbox`. Ao expandir uma região que precisa
-    reproduzir EXATAMENTE os vértices de uma grade já existente (ex.: a
-    grade da América do Sul precisa coincidir com a BDC_LG_V2 do Brasil),
-    passe aqui o bbox ORIGINAL (Brasil) — `bbox` continua controlando só a
-    extensão de tiles a varrer. Sem isso, o ceil() usado para achar
-    total_tiles_left/upper (calculado na resolução do nível mais FINO)
-    depende do canto do bbox, e dois bboxes diferentes podem arredondar
-    para uma origem que não é múltipla exata do tile do nível mais GROSSO
-    entre si — daí os vértices do nível raiz (ex. LG) saírem deslocados de
-    uma grade pra outra mesmo usando a mesma projeção."""
-    if origin_bbox is None:
-        origin_bbox = bbox
-    w, s, e, n = bbox
-    ow, os_, oe, on = origin_bbox
-    tile_size_x, tile_size_y = ref_tile_size
-
-    # ponto central (meridiano, lat0) -> sempre cai em (false_easting, false_northing).
-    # lat0 tem que ser o MESMO lat_0 usado em build_proj4(), senão a origem da
-    # grade fica ancorada numa latitude que não é o centro real da projeção.
-    mx, my = transformer.transform([meridian], [lat0])
-    mx, my = mx[0], my[0]
-
-    xmin_center_tile = mx - tile_size_x / 2.0
-    ymax_center_tile = my + tile_size_y / 2.0
-
-    # envelope do origin_bbox (4 cantos) projetado na grade -> define a âncora
-    corners_lon = [ow, oe, oe, ow]
-    corners_lat = [os_, os_, on, on]
-    xs, ys = transformer.transform(corners_lon, corners_lat)
-    env_xmin = min(xs)
-    env_ymax = max(ys)
-
-    total_tiles_left = math.ceil(abs(xmin_center_tile - env_xmin) / tile_size_x)
-    total_tiles_upper = math.ceil(abs(ymax_center_tile - env_ymax) / tile_size_y) + 1
-
-    x_min_grid = xmin_center_tile - total_tiles_left * tile_size_x
-    y_max_grid = ymax_center_tile + total_tiles_upper * tile_size_y
-
-    # limites (linha central) usados para varrer as colunas/linhas de tiles
-    # do bbox REAL sendo gerado (não do origin_bbox)
-    xl, _ = transformer.transform([w], [0])
-    xr, _ = transformer.transform([e], [0])
-    _, yu = transformer.transform([meridian], [n])
-    _, yb = transformer.transform([meridian], [s])
-
-    return x_min_grid, y_max_grid, (xl[0], xr[0], yb[0], yu[0])
-
-
-def compute_tile_range(tile_size, x_min_grid, y_max_grid, scan_bbox):
-    """Descobre (h_min, h_max, v_min, v_max): o intervalo de índices de tile
-    de UM nível que cobre scan_bbox, dado o tamanho do tile e a origem
-    comum da grade."""
-    tile_size_x, tile_size_y = tile_size
-    xl, xr, yb, yu = scan_bbox
-
-    # floor(), não int(): int() trunca em direção a zero, o que difere de
-    # floor() para valores negativos (quando a área varrida cai a
-    # oeste/norte da origem compartilhada). Sem floor() aqui, os índices dos
-    # níveis mais finos deixam de ser múltiplos consistentes dos índices do
-    # nível raiz nas bordas negativas.
-    h_min = math.floor((xl - x_min_grid) / tile_size_x)
-    h_max = math.floor((xr - x_min_grid) / tile_size_x)
-    v_min = math.floor((y_max_grid - yu) / tile_size_y)
-    v_max = math.floor((y_max_grid - yb) / tile_size_y)
-    return h_min, h_max, v_min, v_max
-
-
-def build_tiles(tile_size, x_min_grid, y_max_grid, h_min, h_max, v_min, v_max):
-    """Gera os tiles (ix, iy, geometria) de UM nível para um intervalo de
-    índices já calculado. Mesma lógica de _create_tiles no cube-builder."""
-    tile_size_x, tile_size_y = tile_size
-    tiles = []
-    for ix in range(h_min, h_max + 1):
-        x1 = x_min_grid + ix * tile_size_x
-        x2 = x1 + tile_size_x
-        for iy in range(v_min, v_max + 1):
-            y1 = y_max_grid - iy * tile_size_y
-            y2 = y1 - tile_size_y
-            geom = Polygon([(x1, y2), (x2, y2), (x2, y1), (x1, y1), (x1, y2)])
-            tiles.append((ix, iy, geom))
-    return tiles
-
-
-# --------------------------------------------------------------------------
-# Nomenclatura hierárquica (quadkey-like)
-# --------------------------------------------------------------------------
-# Sufixo de cada nível filho: normalmente 1 letra só (a-z) representando a
-# sub-célula (dx, dy) dentro do tile-pai, em vez de 2 dígitos ("dx" + "dy").
-# Isso mantém o código curto mesmo com muitos níveis (ex.: --above alto).
-# Suporta fatores (filhos por eixo) de até 5 (5x5=25 <= 26 letras); fatores
-# maiores (incomuns) caem de volta no esquema numérico "dx+dy" de largura
-# fixa, só para não estourar o alfabeto.
-QUAD_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
-
-
-def _suffix_len(f):
-    """Quantos caracteres o sufixo de um nível com fator `f` ocupa no código."""
-    if f * f <= len(QUAD_ALPHABET):
-        return 1
-    return 2 * len(str(f - 1))
-
-
-def _encode_suffix(dx, dy, f):
-    if f * f <= len(QUAD_ALPHABET):
-        return QUAD_ALPHABET[dy * f + dx]
-    width = len(str(f - 1))
-    return f"{dx:0{width}d}{dy:0{width}d}"
-
-
-def _decode_suffix(chunk, f):
-    if f * f <= len(QUAD_ALPHABET):
-        idx = QUAD_ALPHABET.index(chunk)
-        return idx % f, idx // f
-    width = len(str(f - 1))
-    return int(chunk[:width]), int(chunk[width:])
-
-
-def encode_tile(ix, iy, level_index, factors, root_width=3):
-    """Constrói o código hierárquico de um tile.
-
-    level_index: 0 = nível raiz (mais grosso), 1 = filho direto, 2 = neto, ...
-    factors: lista com a razão entre níveis consecutivos (ex.: [2, 2] para
-             G->H->I, já que cada tile "grosso" cabe 2x2 do próximo nível)
-    root_width: quantos dígitos usar para ix e para iy do nível raiz (ex.:
-             1 -> "00","01","10","11" para uma raiz com só 4 tiles; ver
-             generate_grids, que calcula isso a partir do total de tiles
-             raiz gerados nesta execução)
-    """
-    # descobre os índices (ix, iy) de cada ancestral, subindo até a raiz
-    anc_ix = [None] * (level_index + 1)
-    anc_iy = [None] * (level_index + 1)
-    anc_ix[level_index] = ix
-    anc_iy[level_index] = iy
-    for k in range(level_index - 1, -1, -1):
-        f = factors[k]
-        anc_ix[k] = anc_ix[k + 1] // f
-        anc_iy[k] = anc_iy[k + 1] // f
-
-    code = f"{anc_ix[0]:0{root_width}d}{anc_iy[0]:0{root_width}d}"
-    for k in range(1, level_index + 1):
-        f = factors[k - 1]
-        dx = anc_ix[k] - anc_ix[k - 1] * f
-        dy = anc_iy[k] - anc_iy[k - 1] * f
-        code += _encode_suffix(dx, dy, f)
-    return code
-
-
-def decode_tile(code, factors, root_width=None):
-    """Caminho inverso: devolve (ix, iy, level_index) na resolução do próprio tile.
-
-    root_width: largura usada para ix/iy do nível raiz ao codificar (ver
-    encode_tile). Se None, é autodetectada como a posição do primeiro
-    caractere alfabético no código (raiz = só dígitos, sufixos = letras) —
-    funciona para o caso comum (fatores <= 5); para fatores maiores, que
-    caem no sufixo numérico de largura fixa, informe root_width manualmente."""
-    if root_width is None:
-        letter_pos = next((i for i, c in enumerate(code) if c.isalpha()), len(code))
-        root_width = letter_pos // 2
-    ix = int(code[0:root_width])
-    iy = int(code[root_width:2 * root_width])
-    pos = 2 * root_width
-    level_index = 0
-    for f in factors:
-        suflen = _suffix_len(f)
-        if pos + suflen > len(code):
-            break
-        dx, dy = _decode_suffix(code[pos:pos + suflen], f)
-        pos += suflen
-        ix = ix * f + dx
-        iy = iy * f + dy
-        level_index += 1
-    return ix, iy, level_index
-
-
-def is_within(child_code, parent_code):
-    """True se child_code está contido em parent_code (prefixo hierárquico)."""
-    return child_code != parent_code and child_code.startswith(parent_code)
-
-
-def get_neighbors(code, factors, root_width=None):
-    """Retorna os até 8 tiles vizinhos (mesmo nível) de um tile."""
-    if root_width is None:
-        letter_pos = next((i for i, c in enumerate(code) if c.isalpha()), len(code))
-        root_width = letter_pos // 2
-    ix, iy, level_index = decode_tile(code, factors, root_width=root_width)
-    neighbors = []
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            if dx == 0 and dy == 0:
-                continue
-            nix, niy = ix + dx, iy + dy
-            if nix < 0 or niy < 0:
-                continue  # fora da grade (borda), não existe vizinho válido
-            neighbors.append(encode_tile(nix, niy, level_index, factors, root_width=root_width))
-    return neighbors
-
-
-# --------------------------------------------------------------------------
-# Geração principal
-# --------------------------------------------------------------------------
-def generate_grids(levels, bbox=DEFAULT_BBOX, meridian=DEFAULT_MERIDIAN,
-                    shape=DEFAULT_SHAPE, projection=DEFAULT_PROJECTION,
-                    epsg=DEFAULT_EPSG, clip_path=None,
-                    lat0=DEFAULT_LAT0, lat1=DEFAULT_LAT1, lat2=DEFAULT_LAT2,
-                    origin_bbox=None):
-    """levels: lista [(nome, resolucao_m), ...] do mais GROSSO para o mais FINO.
-    lat0/lat1/lat2 só valem para a projeção 'aea' (ignorados em 'sinu').
-    origin_bbox: veja compute_grid_origin — passe o bbox de uma região menor
-    já "oficial" (ex.: Brasil) para que a grade de uma região maior (ex.:
-    América do Sul) reproduza exatamente os mesmos vértices dela, em vez de
-    recalcular uma origem própria a partir do bbox maior."""
-    proj4 = build_proj4(projection, meridian, lat0, lat1, lat2)
-    grid_crs = pyproj.CRS.from_proj4(proj4)
-    transformer = pyproj.Transformer.from_crs(pyproj.CRS.from_proj4(SRC_CRS), grid_crs,
-                                              always_xy=True)
-
-    # tamanho do tile de referência para ancorar a origem: SEMPRE
-    # ORIGIN_REF_RES (10m, a resolução da BDC_SM_V2/I original), não a
-    # resolução do nível mais fino de `levels` — ver comentário em
-    # ORIGIN_REF_RES.
-    ref_tile_size = (ORIGIN_REF_RES * shape[0], ORIGIN_REF_RES * shape[1])
-
-    x_min_grid, y_max_grid, scan_bbox = compute_grid_origin(
-        bbox, meridian, ref_tile_size, transformer, lat0=lat0,
-        origin_bbox=origin_bbox)
-
-    # razão (factor) entre níveis consecutivos, do raiz para o mais fino
-    factors = []
-    for (_, r1), (_, r2) in zip(levels[:-1], levels[1:]):
-        f = r1 / r2
-        if not f.is_integer():
-            raise ValueError(f"Resoluções {r1} e {r2} não têm razão inteira")
-        factors.append(int(f))
-
-    clip_geom = None
-    if clip_path:
-        clip_gdf = gpd.read_file(clip_path).to_crs(grid_crs)
-        clip_geom = clip_gdf.unary_union
-
-    # ix/iy são índices absolutos na malha compartilhada (ancorada em
-    # origin_bbox, não necessariamente no bbox sendo gerado agora) e por
-    # isso podem sair negativos — ex.: ao gerar uma região maior que o
-    # origin_bbox para o lado esquerdo/superior. Isso quebra o formato fixo
-    # "{ix:03d}" do código hierárquico (o sinal de menos rouba um dígito) e
-    # produz nomes feios. Como só a GEOMETRIA precisa respeitar a malha
-    # compartilhada (para bater com a grade original), os nomes são
-    # deslocados para começar em 000000 no canto raiz (nível 0) desta
-    # execução — preservando a relação pai/filho entre níveis (o deslocamento
-    # de cada nível é o do nível raiz multiplicado pelo fator acumulado).
-    #
-    # O intervalo de índices (h_min..h_max, v_min..v_max) só é calculado a
-    # partir do bbox/scan_bbox para o nível RAIZ. Os níveis mais finos
-    # (MD, SM, ...) derivam o próprio intervalo multiplicando o do raiz pelo
-    # fator acumulado — ou seja, cobrem exatamente a MESMA área dos tiles
-    # raiz escolhidos, tile-pai inteiro por tile-pai inteiro, em vez de
-    # escanear o bbox de novo (o que podia cortar um tile raiz na metade e
-    # deixar uma faixa sem filhos MD/SM naquela borda).
-    results = {}
-    root_h_min = root_h_max = root_v_min = root_v_max = root_width = None
-    cum_factor = 1
-    for level_index, (name, res) in enumerate(levels):
-        tile_size = (res * shape[0], res * shape[1])
-
-        if level_index == 0:
-            h_min, h_max, v_min, v_max = compute_tile_range(
-                tile_size, x_min_grid, y_max_grid, scan_bbox)
-            root_h_min, root_h_max = h_min, h_max
-            root_v_min, root_v_max = v_min, v_max
-            # largura do código do nível raiz: a mínima que caiba todos os
-            # tiles raiz gerados agora (ex.: só 4 tiles -> 1 dígito -> "00",
-            # "01", "10", "11"), em vez de sempre 3 dígitos fixos.
-            root_span = max(root_h_max - root_h_min, root_v_max - root_v_min, 0)
-            root_width = max(1, len(str(root_span)))
-        else:
-            cum_factor *= factors[level_index - 1]
-            h_min, h_max = root_h_min * cum_factor, (root_h_max + 1) * cum_factor - 1
-            v_min, v_max = root_v_min * cum_factor, (root_v_max + 1) * cum_factor - 1
-
-        raw_tiles = build_tiles(tile_size, x_min_grid, y_max_grid,
-                                 h_min, h_max, v_min, v_max)
-
-        shift_x = root_h_min * cum_factor
-        shift_y = root_v_min * cum_factor
-        suflen = _suffix_len(factors[level_index - 1]) if level_index > 0 else 0
-
-        rows = []
-        for ix, iy, geom in raw_tiles:
-            if clip_geom is not None and not geom.intersects(clip_geom):
-                continue
-            nix, niy = ix - shift_x, iy - shift_y
-            code = encode_tile(nix, niy, level_index, factors, root_width=root_width)
-            parent = code[:-suflen] if level_index > 0 else ""
-            rows.append({"tile": code, "parent": parent, "ix": nix, "iy": niy,
-                         "geometry": geom})
-
-        gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=grid_crs)
-        results[name] = gdf
-
-    return results, grid_crs, epsg
+            f.write(wkt[:-1] + f', AUTHORITY["EPSG","{epsg}"]]')
 
 
 def save_grid(gdf, name, outdir, fmt, epsg):
@@ -562,166 +325,87 @@ def save_grid(gdf, name, outdir, fmt, epsg):
         gdf.to_file(shp_path, driver="ESRI Shapefile")
         tag_epsg_in_prj(shp_path, epsg)
     if fmt in ("gpkg", "both"):
-        gpkg_path = os.path.join(outdir, f"{name}.gpkg")
-        gdf.to_file(gpkg_path, driver="GPKG", layer=name)
+        gdf.to_file(os.path.join(outdir, f"{name}.gpkg"), driver="GPKG", layer=name)
 
 
-def resolve_replicate_source(spec, base_dir=None):
-    """Resolve um preset interno para uma fonte de replicação."""
-    if not spec:
-        return None
-
-    if spec in REPLICATE_PRESETS:
-        preset = REPLICATE_PRESETS[spec]
-        return {
-            "name": preset["name"],
-            "preset": spec,
-            "bbox": preset.get("bbox"),
-            "meridian": preset.get("meridian"),
-            "lat0": preset.get("lat0"),
-            "lat1": preset.get("lat1"),
-            "lat2": preset.get("lat2"),
-            "levels": preset.get("levels"),
-        }
-
-    available = ", ".join(sorted(REPLICATE_PRESETS))
-    raise ValueError(f"Preset de replicação desconhecido: {spec}. Use um destes: {available}")
+def print_tile_info(grid, code):
+    col, row, level = grid.decode(code)
+    if level > grid.max_level:
+        raise ValueError(f"Nível {level} além do nível mais fino da grade ({grid.max_level})")
+    xmin, ymin, xmax, ymax = grid.tile_bounds(col, row, level)
+    print(f"tile:     {code}")
+    print(f"nível:    {grid.level_name(level)} ({grid.resolution(level):g} m, "
+          f"tile de {grid.tile_size(level):.0f} m)")
+    print(f"col/row:  {col} {row}")
+    print(f"bounds:   {xmin:.1f} {ymin:.1f} {xmax:.1f} {ymax:.1f}")
+    bdc = grid.bdc_tile(col, row, level)
+    if bdc:
+        print(f"bdc_tile: BDC_{grid.bdc_alias(level)}_V2 {bdc}")
+    if level:
+        print(f"pai:      {code[:-1]}")
+    if level < grid.max_level:
+        print("filhos:  ", " ".join(code + d for d in QUAD_DIRS))
+    print("vizinhos:", " ".join(grid.neighbors(col, row, level)))
 
 
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
-def parse_level(s):
-    name, res = s.split(":")
-    return name, float(res)
-
-
-def _level_name_above(first_name, i):
-    """Nome do i-ésimo nível acima de `first_name`. Se `first_name` for uma
-    letra maiúscula única (o esquema padrão: G, H, I, ...), anda `i` letras
-    pra trás no alfabeto (G, --above 1..6 -> F, E, D, C, B, A). Além de 'A'
-    (ou se `first_name` não for uma letra única), cai no sufixo numérico
-    "_C{i}" de antes."""
-    if len(first_name) == 1 and first_name.isalpha() and first_name.isupper():
-        letter_ord = ord(first_name) - i
-        if letter_ord >= ord("A"):
-            return chr(letter_ord)
-    return f"{first_name}_C{i}"
-
-
-def add_levels_above(levels, above):
-    """Insere `above` níveis mais GROSSOS antes do primeiro nível de `levels`,
-    dobrando a resolução (1/4 dos tiles) a cada passo. Ex.: levels[0] = (G, 40)
-    e above=3 -> D (320), E (160), F (80), seguidos dos níveis originais
-    (G, H, I, ...) — ver _level_name_above."""
-    if above <= 0:
-        return levels
-    first_name, first_res = levels[0]
-    extra = [(_level_name_above(first_name, i), first_res * (2 ** i))
-             for i in range(above, 0, -1)]
-    return extra + levels
-
-
 def main():
-    ap = argparse.ArgumentParser(description="Gerador de grades hierárquicas estilo BDC")
-    ap.add_argument("--level", action="append", type=parse_level, dest="levels",
-                     help="nome:resolucao_em_metros, do mais grosso pro mais fino. "
-                          "Pode repetir. Padrão: os 3 níveis oficiais BDC.")
-    ap.add_argument("--above", type=int, default=0,
-                     help="Insere N níveis mais GROSSOS que o primeiro nível "
-                          "definido, dobrando o tile a cada passo (pirâmide "
-                          "quadtree para cima). Padrão: 0 (nenhum).")
-    ap.add_argument("--region", choices=list(REGIONS.keys()), default=None,
-                     help=f"Preset de bbox/meridiano/paralelos padrão. Padrão: "
-                          f"'{DEFAULT_REGION}'. --bbox/--meridian/--lat0/--lat1/"
-                          f"--lat2, se informados, têm prioridade sobre --region.")
+    ap = argparse.ArgumentParser(
+        description="Grade hierárquica quadtree na projeção BDC, com níveis "
+                    "idênticos a BDC_LG/MD/SM_V2.")
+    ap.add_argument("--limit", default=str(DEFAULT_LIMIT),
+                    help="Vetor cujo BBOX (projetado na BDC) define a extensão. "
+                         "Padrão: Limits/equi7_sa_zone.gpkg (Equi7 SA).")
     ap.add_argument("--bbox", nargs=4, type=float, metavar=("W", "S", "E", "N"),
-                     default=None)
-    ap.add_argument("--meridian", type=float, default=None)
-    ap.add_argument("--lat0", type=float, default=None,
-                     help="Latitude de origem da projeção Albers (só 'aea').")
-    ap.add_argument("--lat1", type=float, default=None,
-                     help="1º paralelo padrão da projeção Albers (só 'aea').")
-    ap.add_argument("--lat2", type=float, default=None,
-                     help="2º paralelo padrão da projeção Albers (só 'aea').")
-    ap.add_argument("--shape", nargs=2, type=int, default=list(DEFAULT_SHAPE))
-    ap.add_argument("--projection", choices=["aea", "sinu"], default=DEFAULT_PROJECTION)
-    ap.add_argument("--epsg", type=int, default=DEFAULT_EPSG,
-                     help="Rótulo/identificador da projeção (não precisa ser um "
-                          "EPSG oficial registrado, igual ao esquema da BDC).")
-    ap.add_argument("--format", choices=["shp", "gpkg", "both"], default="gpkg")
-    ap.add_argument("--outdir", default=None,
-                     help="Pasta de saída. Padrão: ./output ou ./output/<preset>")
+                    help="bbox em lon/lat no lugar de --limit.")
+    ap.add_argument("--prefix", default=None,
+                    help="Prefixo dos códigos de tile. Padrão: campo 'name' do "
+                         f"limite (ex.: 'SA'), senão '{DEFAULT_PREFIX}'.")
+    ap.add_argument("--finer", type=int, default=0,
+                    help="Níveis extras abaixo da SM (5 m, 2.5 m, ...). Padrão: 0.")
     ap.add_argument("--clip", default=None,
-                     help="Vetor (shp/gpkg/geojson) para recortar as grades "
-                          "(ex.: contorno do Brasil), reproduzindo exatamente "
-                          "o conjunto de tiles originais.")
+                    help="Vetor para manter só os tiles que o intersectam.")
+    ap.add_argument("--clip-to-limit", action="store_true",
+                    help="Usa a própria geometria do --limit como --clip.")
+    ap.add_argument("--epsg", type=int, default=BDC_EPSG,
+                    help="Rótulo EPSG gravado no .prj. Padrão: 10857.")
+    ap.add_argument("--format", choices=["shp", "gpkg", "both"], default="gpkg")
+    ap.add_argument("--outdir", default="./output")
     ap.add_argument("--tile-info", default=None,
-                     help="Não gera nada: apenas decodifica um código de tile "
-                          "e mostra pai/vizinhos.")
-    ap.add_argument("--replicate", default=None,
-                     help="Replica uma grade exemplo a partir de um preset interno "
-                          "(bdc, central_america, moz).")
+                    help="Não gera nada: decodifica um código de tile (mesma "
+                         "--limit/--bbox/--prefix da geração).")
     args = ap.parse_args()
 
-    levels = args.levels if args.levels else DEFAULT_LEVELS
-    levels = add_levels_above(levels, args.above)
+    if args.bbox:
+        limit_geom, limit_name = bbox_limit(*args.bbox), None
+    else:
+        limit_geom, limit_name = read_limit(args.limit)
+    prefix = args.prefix or limit_name or DEFAULT_PREFIX
+    extent = limit_geom.bounds
 
-    replicate_source = None
-    if args.replicate:
-        replicate_source = resolve_replicate_source(args.replicate, base_dir=os.getcwd())
-
-    if args.replicate and not args.levels and replicate_source and replicate_source.get("levels"):
-        levels = replicate_source["levels"]
+    grid = QuadGrid.from_extent(extent, prefix=prefix, finer=args.finer)
 
     if args.tile_info:
-        factors = []
-        for (_, r1), (_, r2) in zip(levels[:-1], levels[1:]):
-            factors.append(int(r1 / r2))
-        ix, iy, lvl = decode_tile(args.tile_info, factors)
-        print(f"tile={args.tile_info} nivel={lvl} ({levels[lvl][0]}) ix={ix} iy={iy}")
-        if lvl > 0:
-            suflen = _suffix_len(factors[lvl - 1])
-            print(f"pai: {args.tile_info[:-suflen]}")
-        print("vizinhos:", get_neighbors(args.tile_info, factors))
+        print_tile_info(grid, args.tile_info)
         return
 
-    if args.replicate and args.bbox is None and args.region is None and args.meridian is None and args.lat0 is None and args.lat1 is None and args.lat2 is None:
-        if replicate_source and replicate_source.get("bbox") is not None:
-            bbox = tuple(replicate_source["bbox"])
-            meridian = replicate_source.get("meridian", DEFAULT_MERIDIAN)
-            lat0 = replicate_source.get("lat0", DEFAULT_LAT0)
-            lat1 = replicate_source.get("lat1", DEFAULT_LAT1)
-            lat2 = replicate_source.get("lat2", DEFAULT_LAT2)
-            origin_bbox = None
-        else:
-            raise ValueError("O preset de replicação não contém parâmetros de região válidos.")
-    else:
-        region = REGIONS[args.region or DEFAULT_REGION]
-        bbox = tuple(args.bbox) if args.bbox is not None else tuple(region["bbox"])
-        meridian = args.meridian if args.meridian is not None else region["meridian"]
-        lat0 = args.lat0 if args.lat0 is not None else region["lat0"]
-        lat1 = args.lat1 if args.lat1 is not None else region["lat1"]
-        lat2 = args.lat2 if args.lat2 is not None else region["lat2"]
-        origin_region_name = region.get("origin_region")
-        origin_bbox = REGIONS[origin_region_name]["bbox"] if origin_region_name else None
+    clip_geom = None
+    if args.clip_to_limit:
+        clip_geom = limit_geom
+    elif args.clip:
+        clip_geom = gpd.read_file(args.clip).to_crs(BDC_CRS).union_all()
 
-    outdir = args.outdir
-    if outdir is None:
-        if replicate_source is not None:
-            outdir = os.path.join("./output", replicate_source["name"])
-        else:
-            outdir = "./output"
+    root = grid.tile_size(0)
+    print(f"bbox BDC: {extent[0]:.1f} {extent[1]:.1f} {extent[2]:.1f} {extent[3]:.1f}")
+    print(f"raiz {prefix}: x={grid.root_x:.0f} y_top={grid.root_y:.0f} "
+          f"lado={root:.0f} m ({1 << grid.lg_depth} x {1 << grid.lg_depth} tiles LG)")
 
-    grids, grid_crs, epsg = generate_grids(
-        levels, bbox=bbox, meridian=meridian,
-        shape=tuple(args.shape), projection=args.projection,
-        epsg=args.epsg, clip_path=args.clip,
-        lat0=lat0, lat1=lat1, lat2=lat2, origin_bbox=origin_bbox)
-
-    for name, gdf in grids.items():
-        save_grid(gdf, name, outdir, args.format, epsg)
-        print(f"{name}: {len(gdf)} tiles -> {outdir}/{name}.*")
+    for level_name, gdf in generate_grids(grid, extent, clip_geom).items():
+        name = f"{prefix}_{level_name}"
+        save_grid(gdf, name, args.outdir, args.format, args.epsg)
+        print(f"{name}: {len(gdf)} tiles -> {args.outdir}/{name}.*")
 
 
 if __name__ == "__main__":
