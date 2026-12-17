@@ -22,8 +22,11 @@ def equi7():
 
 
 def _read_original(level):
-    # o .prj original cita EPSG:200000, que o PROJ não conhece: lê sem CRS
-    path = glob.glob(str(ORIGINALS / f"BDC_{level}_V2" / "*.shp"))[0]
+    # The original .prj cites EPSG:200000, unknown to PROJ: read without CRS.
+    paths = glob.glob(str(ORIGINALS / f"BDC_{level}_V2" / "*.shp"))
+    if not paths:
+        pytest.skip(f"original BDC_{level}_V2 shapefile not found in {ORIGINALS}")
+    path = paths[0]
     _, _, geoms, fields = pyogrio.raw.read(path)
     return [(t, shapely.from_wkb(g).bounds) for t, g in zip(fields[0], geoms)]
 
@@ -51,7 +54,7 @@ def test_bdc_levels_identical(equi7, alias):
     gdf = grids[name]
     generated = {t: g.bounds for t, g in zip(gdf["bdc_tile"], gdf.geometry) if t}
     for tile, bounds in _read_original(alias):
-        assert tile in generated, f"{alias} {tile} ausente"
+        assert tile in generated, f"{alias} {tile} missing"
         assert generated[tile] == pytest.approx(bounds, abs=1e-6)
 
 

@@ -1,71 +1,71 @@
 #!/usr/bin/env python3
 """
-gridgen.py — Gerador de grade hierárquica (quadtree) compatível com a BDC.
+gridgen.py — hierarchical (quadtree) grid generator compatible with the BDC.
 
-O QUE ESTE SCRIPT FAZ
-----------------------
-Gera uma grade hierárquica do tipo quadtree na projeção da BDC (Albers Equal
-Area do Brasil, rótulo EPSG 10857), cobrindo a área delimitada por um vetor
-de limite — por padrão a zona South America (SA) do Equi7Grid
-(Limits/equi7_sa_zone.gpkg). Só o BBOX do limite, já projetado na Albers da
-BDC, é usado para definir a extensão; a grade pode passar desse bbox (os
-tiles são sempre inteiros).
+WHAT THIS SCRIPT DOES
+---------------------
+Generates a quadtree hierarchical grid in the Brazil Data Cube (BDC)
+projection (Albers Equal Area for Brazil, labelled EPSG 10857), covering the
+area of a limit vector — by default the Equi7Grid South America (SA) zone
+(Limits/equi7_sa_zone.gpkg). Only the BBOX of the limit, projected to the BDC
+Albers, sets the extent; the grid may extend past that bbox (tiles are always
+whole).
 
-GARANTIA DE COMPATIBILIDADE COM A BDC
--------------------------------------
-Três níveis da quadtree são geometricamente IDÊNTICOS às grades oficiais
-BDC_LG_V2, BDC_MD_V2 e BDC_SM_V2 (mesmos vértices, mesma origem):
+BDC COMPATIBILITY GUARANTEE
+---------------------------
+Three quadtree levels are geometrically IDENTICAL to the official BDC_LG_V2,
+BDC_MD_V2 and BDC_SM_V2 grids (same vertices, same origin):
 
     LG = 40 m x 10560 px = 422400 m
     MD = 20 m x 10560 px = 211200 m
     SM = 10 m x 10560 px = 105600 m
 
-Isso funciona porque o tile raiz da quadtree é ancorado num vértice da malha
-LG oficial (origem BDC_ORIGIN) e tem lado LG x 2^k. Cada subdivisão por 2
-cai então exatamente sobre a malha LG, e depois sobre MD e SM (LG/2, LG/4).
+This works because the quadtree root tile is anchored on a vertex of the
+official LG lattice (origin BDC_ORIGIN) and has side LG x 2^k. Each split by 2
+therefore lands exactly on the LG lattice, and then on MD and SM (LG/2, LG/4).
 
-NÍVEIS
+LEVELS
 ------
-    Z00            1 tile raiz (lado LG x 2^k, k mínimo que cobre o bbox)
-    Z01 .. Z(k-1)  níveis intermediários (cada um divide o anterior em 2x2)
-    Z(k)_LG        idêntico à BDC_LG_V2
-    Z(k+1)_MD      idêntico à BDC_MD_V2
-    Z(k+2)_SM      idêntico à BDC_SM_V2
-    Z(k+3)...      níveis mais finos opcionais (--finer N: 5 m, 2.5 m, ...)
+    Z00            1 root tile (side LG x 2^k, smallest k that covers the bbox)
+    Z01 .. Z(k-1)  intermediate levels (each splits the previous one 2x2)
+    Z(k)_LG        identical to BDC_LG_V2
+    Z(k+1)_MD      identical to BDC_MD_V2
+    Z(k+2)_SM      identical to BDC_SM_V2
+    Z(k+3)...      optional finer levels (--finer N: 5 m, 2.5 m, ...)
 
-Para o limite Equi7 SA, k = 5 (raiz de 32 x 32 tiles LG = 13516.8 km), logo
+For the Equi7 SA limit, k = 5 (root of 32 x 32 LG tiles = 13516.8 km), so
 LG = Z05, MD = Z06, SM = Z07.
 
-NOMENCLATURA DOS TILES (quadkey)
---------------------------------
-Código = prefixo da zona + quadkey, 1 dígito (0-3) por nível abaixo da raiz:
+TILE NAMING (quadkey)
+---------------------
+Code = zone prefix + quadkey, 1 digit (0-3) per level below the root:
 
     0 = NW   1 = NE
     2 = SW   3 = SE
 
-    SA            <- raiz (Z00)
-    SA2           <- Z01, quadrante sudoeste da raiz
-    SA21303       <- Z05 (LG)
-    SA2130312     <- Z07 (SM)
+    SA            <- root (Z00)
+    SA2           <- Z01, south-west quadrant of the root
+    SA03311       <- Z05 (LG), same tile as BDC_LG_V2 "000002"
+    SA0331123     <- Z07 (SM)
 
-O comprimento do quadkey é o próprio nível; o pai é o código sem o último
-dígito; contenção é prefixo ("SA2130312".startswith("SA21303")). Nos níveis
-LG/MD/SM o atributo `bdc_tile` guarda também o nome oficial BDC ("hhhvvv")
-quando o tile existe no esquema original (índices 0..999).
+The quadkey length is the level; the parent is the code without its last
+digit; containment is a prefix match ("SA0331123".startswith("SA03311")). On
+the LG/MD/SM levels the `bdc_tile` attribute also stores the official BDC
+name ("hhhvvv") when the tile exists in the original scheme (indices 0..999).
 
-DEPENDÊNCIAS
+DEPENDENCIES
 ------------
     pip install geopandas shapely pyproj
 
-USO
----
+USAGE
+-----
     python gridgen.py                               # Equi7 SA, Z00..Z07, GeoPackage
-    python gridgen.py --format shp --outdir ./saida
-    python gridgen.py --finer 2                     # + Z08 (5 m) e Z09 (2.5 m)
-    python gridgen.py --clip-to-limit               # só tiles que tocam o polígono
-    python gridgen.py --limit outro_limite.gpkg --prefix XX
+    python gridgen.py --format shp --outdir ./out
+    python gridgen.py --finer 2                     # + Z08 (5 m) and Z09 (2.5 m)
+    python gridgen.py --clip-to-limit               # only tiles touching the polygon
+    python gridgen.py --limit other_limit.gpkg --prefix XX
     python gridgen.py --bbox -74 -34 -28 6 --prefix BR
-    python gridgen.py --tile-info SA2130312         # decodifica um tile
+    python gridgen.py --tile-info SA0331123         # decode a tile code
 """
 import argparse
 import math
@@ -74,34 +74,40 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
+import pandas as pd
 import pyproj
 import shapely
 from shapely.geometry import Polygon, box
 
 # --------------------------------------------------------------------------
-# Constantes da grade BDC (as mesmas de BDC_SM_V2 / BDC_MD_V2 / BDC_LG_V2)
+# BDC grid constants (the same as BDC_SM_V2 / BDC_MD_V2 / BDC_LG_V2)
 # --------------------------------------------------------------------------
 BDC_PROJ4 = ("+proj=aea +lat_0=-12 +lon_0=-54 +lat_1=-2 +lat_2=-22 "
              "+x_0=5000000 +y_0=10000000 +ellps=GRS80 +units=m +no_defs")
 BDC_CRS = pyproj.CRS.from_proj4(BDC_PROJ4)
 BDC_EPSG = 10857
-BDC_SHAPE = 10560  # pixels por tile (largura = altura)
+BDC_SHAPE = 10560  # pixels per tile (width = height)
 
-# Canto superior-esquerdo (x_min_grid, y_max_grid) compartilhado pelas grades
-# BDC_*_V2. É o valor calculado por cube_builder/grids.py para o bbox do
-# Brasil (tile LG "000002" começa em x=2624000, y_top=11953600-2*422400).
+# Upper-left corner (x_min_grid, y_max_grid) shared by the BDC_*_V2 grids.
+# It is the value computed by cube_builder/grids.py for the Brazil bbox
+# (LG tile "000002" starts at x=2624000, y_top=11953600-2*422400).
 BDC_ORIGIN = (2624000.0, 11953600.0)
 
-# nome, resolução (m/pixel) — do mais grosso para o mais fino
+# name, resolution (m/pixel) — coarsest to finest
 BDC_LEVELS = (("LG", 40.0), ("MD", 20.0), ("SM", 10.0))
 LG_TILE = BDC_LEVELS[0][1] * BDC_SHAPE  # 422400 m
 
 DEFAULT_LIMIT = Path(__file__).resolve().parent / "Limits" / "equi7_sa_zone.gpkg"
 DEFAULT_PREFIX = "Q"
 
-# Densificação (graus) do limite antes de projetar: lados retos em lon/lat
-# viram curvas na Albers, e o bbox projetado precisa enxergar essas curvas.
+# Densification step (degrees) applied to the limit before projecting:
+# straight lon/lat edges become curves in Albers, and the projected bbox must
+# account for those curves.
 DENSIFY_DEG = 0.1
+
+# Maximum number of tiles built in memory at once when generating/writing a level.
+CHUNK_TILES = 1_000_000
 
 QUAD_DIRS = {"0": "NW", "1": "NE", "2": "SW", "3": "SE"}
 
@@ -110,8 +116,8 @@ QUAD_DIRS = {"0": "NW", "1": "NE", "2": "SW", "3": "SE"}
 # Quadkey
 # --------------------------------------------------------------------------
 def quadkey(col, row, level):
-    """(col, row) no nível `level` -> quadkey de `level` dígitos (0-3).
-    row cresce para o SUL (de cima para baixo), como na BDC."""
+    """(col, row) at `level` -> quadkey of `level` digits (0-3).
+    row grows to the SOUTH (top to bottom), as in the BDC."""
     digits = []
     for i in range(level, 0, -1):
         mask = 1 << (i - 1)
@@ -120,11 +126,11 @@ def quadkey(col, row, level):
 
 
 def parse_quadkey(qk):
-    """Inverso de quadkey(): devolve (col, row, level)."""
+    """Inverse of quadkey(): returns (col, row, level)."""
     col = row = 0
     for c in qk:
         if c not in QUAD_DIRS:
-            raise ValueError(f"Dígito de quadkey inválido: {c!r}")
+            raise ValueError(f"Invalid quadkey digit: {c!r}")
         d = int(c)
         col = col * 2 + (d & 1)
         row = row * 2 + (d >> 1)
@@ -132,20 +138,20 @@ def parse_quadkey(qk):
 
 
 def split_code(code):
-    """Separa "SA2130312" em ("SA", "2130312")."""
+    """Split "SA0331123" into ("SA", "0331123")."""
     i = next((k for k in range(len(code) - 1, -1, -1) if code[k] not in QUAD_DIRS), -1) + 1
     return code[:i], code[i:]
 
 
 # --------------------------------------------------------------------------
-# Definição da grade
+# Grid definition
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
 class QuadGrid:
-    """Quadtree ancorada na malha LG da BDC.
+    """Quadtree anchored on the BDC LG lattice.
 
-    root_x, root_y: canto superior-esquerdo do tile raiz (em um vértice LG)
-    lg_depth: nível da quadtree que coincide com a LG (raiz = LG x 2^lg_depth)
+    root_x, root_y: upper-left corner of the root tile (on an LG vertex)
+    lg_depth: quadtree level that matches LG (root = LG x 2^lg_depth)
     """
     root_x: float
     root_y: float
@@ -155,15 +161,15 @@ class QuadGrid:
 
     @classmethod
     def from_extent(cls, bounds, prefix=DEFAULT_PREFIX, finer=0):
-        """Menor raiz (LG x 2^k) alinhada à malha LG que cobre `bounds`
-        (xmin, ymin, xmax, ymax, em metros na projeção BDC), centrada no
-        intervalo de tiles LG necessário."""
+        """Smallest root (LG x 2^k) aligned to the LG lattice that covers
+        `bounds` (xmin, ymin, xmax, ymax, in metres in the BDC projection),
+        centred on the required range of LG tiles."""
         xmin, ymin, xmax, ymax = bounds
         x0, y0 = BDC_ORIGIN
         h0 = math.floor((xmin - x0) / LG_TILE)
-        h1 = math.ceil((xmax - x0) / LG_TILE)   # exclusivo
+        h1 = math.ceil((xmax - x0) / LG_TILE)   # exclusive
         v0 = math.floor((y0 - ymax) / LG_TILE)
-        v1 = math.ceil((y0 - ymin) / LG_TILE)   # exclusivo
+        v1 = math.ceil((y0 - ymin) / LG_TILE)   # exclusive
         nh, nv = h1 - h0, v1 - v0
         depth = (max(nh, nv, 1) - 1).bit_length()  # ceil(log2(n))
         n = 1 << depth
@@ -171,7 +177,7 @@ class QuadGrid:
         root_v = v0 - (n - nv) // 2
         return cls(x0 + root_h * LG_TILE, y0 - root_v * LG_TILE, depth, prefix, finer)
 
-    # níveis -------------------------------------------------------------
+    # levels -------------------------------------------------------------
     @property
     def max_level(self):
         return self.lg_depth + len(BDC_LEVELS) - 1 + self.finer
@@ -197,7 +203,7 @@ class QuadGrid:
     def decode(self, code):
         prefix, qk = split_code(code)
         if prefix != self.prefix:
-            raise ValueError(f"Prefixo {prefix!r} diferente do da grade ({self.prefix!r})")
+            raise ValueError(f"Prefix {prefix!r} differs from the grid prefix ({self.prefix!r})")
         return parse_quadkey(qk)
 
     def tile_bounds(self, col, row, level):
@@ -211,8 +217,8 @@ class QuadGrid:
         return Polygon([(x1, y2), (x2, y2), (x2, y1), (x1, y1), (x1, y2)])
 
     def tile_range(self, level, bounds):
-        """(c0, c1, r0, r1), inclusivos, dos tiles de `level` que intersectam
-        `bounds` (só a área, bordas apenas encostando não contam)."""
+        """Inclusive (c0, c1, r0, r1) of the `level` tiles that intersect
+        `bounds` (area only: tiles that merely touch an edge do not count)."""
         xmin, ymin, xmax, ymax = bounds
         size = self.tile_size(level)
         last = (1 << level) - 1
@@ -223,9 +229,9 @@ class QuadGrid:
         return c0, c1, r0, r1
 
     def bdc_tile(self, col, row, level):
-        """Nome oficial BDC ("hhhvvv") do tile, nos níveis LG/MD/SM. None se o
-        nível não é BDC ou se os índices caem fora do esquema de 3 dígitos
-        (tiles a oeste/norte da origem da BDC_*_V2)."""
+        """Official BDC name ("hhhvvv") of the tile on the LG/MD/SM levels.
+        None if the level is not a BDC level or the indices fall outside the
+        3-digit scheme (tiles west/north of the BDC_*_V2 origin)."""
         if self.bdc_alias(level) is None:
             return None
         size = self.tile_size(level)
@@ -250,7 +256,7 @@ class QuadGrid:
 
 
 # --------------------------------------------------------------------------
-# Limite / extensão
+# Limit / extent
 # --------------------------------------------------------------------------
 def _to_bdc(geom, crs):
     geom = shapely.segmentize(geom, DENSIFY_DEG) if pyproj.CRS(crs).is_geographic else geom
@@ -258,10 +264,10 @@ def _to_bdc(geom, crs):
 
 
 def read_limit(path):
-    """Lê o vetor de limite -> (geometria na projeção BDC, nome sugerido p/ prefixo)."""
+    """Read the limit vector -> (geometry in the BDC projection, suggested prefix)."""
     gdf = gpd.read_file(path)
     if gdf.crs is None:
-        raise ValueError(f"{path} não tem CRS definido")
+        raise ValueError(f"{path} has no CRS defined")
     name = None
     if len(gdf) == 1 and "name" in gdf.columns and isinstance(gdf["name"].iloc[0], str):
         name = gdf["name"].iloc[0]
@@ -269,45 +275,78 @@ def read_limit(path):
 
 
 def bbox_limit(w, s, e, n):
-    """bbox em lon/lat (WGS84) -> geometria na projeção BDC."""
+    """lon/lat (WGS84) bbox -> geometry in the BDC projection."""
     return _to_bdc(box(w, s, e, n), "EPSG:4326")
 
 
 # --------------------------------------------------------------------------
-# Geração
+# Generation
 # --------------------------------------------------------------------------
-def generate_grids(grid, extent_bounds, clip_geom=None):
-    """Gera todos os níveis Z00..max_level. Cada nível contém os tiles que
-    intersectam `extent_bounds` (bbox na projeção BDC) e, se informado,
-    `clip_geom`. Devolve {nome_do_nivel: GeoDataFrame}."""
-    results = {}
-    for level in range(grid.max_level + 1):
-        c0, c1, r0, r1 = grid.tile_range(level, extent_bounds)
-        is_bdc = grid.bdc_alias(level) is not None
-        rows = []
-        for row in range(r0, r1 + 1):
-            for col in range(c0, c1 + 1):
-                code = grid.code(col, row, level)
-                rec = {"tile": code, "parent": code[:-1] if level else "",
-                       "level": level, "col": col, "row": row,
-                       "res_m": grid.resolution(level)}
-                if is_bdc:
-                    rec["bdc_tile"] = grid.bdc_tile(col, row, level)
-                rec["geometry"] = grid.tile_polygon(col, row, level)
-                rows.append(rec)
-        gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=BDC_CRS)
+def _quadkeys(cols, rows, level):
+    """Vectorised quadkey() for col/row arrays."""
+    out = np.full(cols.shape, "", dtype=f"<U{max(level, 1)}")
+    for i in range(level, 0, -1):
+        digit = ((cols >> (i - 1)) & 1) + 2 * ((rows >> (i - 1)) & 1)
+        out = np.char.add(out, digit.astype("U1"))
+    return out
+
+
+def level_frame(grid, level, c0, c1, r0, r1):
+    """GeoDataFrame with the `level` tiles in columns c0..c1 and rows
+    r0..r1 (inclusive), in row-major order."""
+    cols, rows = np.meshgrid(np.arange(c0, c1 + 1, dtype=np.int64),
+                             np.arange(r0, r1 + 1, dtype=np.int64))
+    cols, rows = cols.ravel(), rows.ravel()
+    size = grid.tile_size(level)
+    x1 = grid.root_x + cols * size
+    y1 = grid.root_y - rows * size
+    x2, y2 = x1 + size, y1 - size
+    # same ring as tile_polygon(): (x1,y2) (x2,y2) (x2,y1) (x1,y1) (x1,y2)
+    ring = np.stack([np.stack([x1, y2], -1), np.stack([x2, y2], -1),
+                     np.stack([x2, y1], -1), np.stack([x1, y1], -1),
+                     np.stack([x1, y2], -1)], axis=1)
+    codes = np.char.add(grid.prefix, _quadkeys(cols, rows, level))
+    data = {"tile": codes,
+            "parent": np.char.add(grid.prefix, _quadkeys(cols >> 1, rows >> 1, level - 1))
+                      if level else np.full(cols.shape, ""),
+            "level": np.full(cols.shape, level, dtype=np.int32),
+            "col": cols, "row": rows,
+            "res_m": np.full(cols.shape, grid.resolution(level))}
+    if grid.bdc_alias(level) is not None:
+        data["bdc_tile"] = [grid.bdc_tile(c, r, level) for c, r in zip(cols, rows)]
+    return gpd.GeoDataFrame(data, geometry=shapely.polygons(ring), crs=BDC_CRS)
+
+
+def iter_level(grid, level, extent_bounds, clip_geom=None, chunk_tiles=CHUNK_TILES):
+    """Yield the tiles of one level in bands of rows (each with up to
+    ~chunk_tiles tiles), so that fine levels do not exhaust memory."""
+    c0, c1, r0, r1 = grid.tile_range(level, extent_bounds)
+    band = max(1, chunk_tiles // (c1 - c0 + 1))
+    for rs in range(r0, r1 + 1, band):
+        gdf = level_frame(grid, level, c0, c1, rs, min(r1, rs + band - 1))
         if clip_geom is not None:
             gdf = gdf[gdf.intersects(clip_geom)].reset_index(drop=True)
-        results[grid.level_name(level)] = gdf
-    return results
+        yield gdf
+
+
+def generate_grids(grid, extent_bounds, clip_geom=None):
+    """Generate every level Z00..max_level in memory. Each level holds the
+    tiles that intersect `extent_bounds` (bbox in the BDC projection) and,
+    if given, `clip_geom`. Returns {level_name: GeoDataFrame}.
+    For very fine levels use iter_level() + save_grid(append=True)."""
+    if clip_geom is not None:
+        shapely.prepare(clip_geom)
+    return {grid.level_name(level): pd.concat(
+                list(iter_level(grid, level, extent_bounds, clip_geom)), ignore_index=True)
+            for level in range(grid.max_level + 1)}
 
 
 # --------------------------------------------------------------------------
-# Saída
+# Output
 # --------------------------------------------------------------------------
 def tag_epsg_in_prj(shp_path, epsg):
-    """Insere AUTHORITY["EPSG","<epsg>"] no .prj, como nos arquivos originais
-    da BDC (rótulo interno, não precisa existir no registro oficial)."""
+    """Append AUTHORITY["EPSG","<epsg>"] to the .prj, as in the original BDC
+    files (an internal label; it need not exist in the official registry)."""
     prj_path = os.path.splitext(shp_path)[0] + ".prj"
     if not os.path.exists(prj_path):
         return
@@ -318,34 +357,38 @@ def tag_epsg_in_prj(shp_path, epsg):
             f.write(wkt[:-1] + f', AUTHORITY["EPSG","{epsg}"]]')
 
 
-def save_grid(gdf, name, outdir, fmt, epsg):
+def save_grid(gdf, name, outdir, fmt, epsg, append=False):
+    """Write one level; with append=True, append to the existing file."""
     os.makedirs(outdir, exist_ok=True)
+    mode = "a" if append else "w"
     if fmt in ("shp", "both"):
         shp_path = os.path.join(outdir, f"{name}.shp")
-        gdf.to_file(shp_path, driver="ESRI Shapefile")
-        tag_epsg_in_prj(shp_path, epsg)
+        gdf.to_file(shp_path, driver="ESRI Shapefile", mode=mode)
+        if not append:
+            tag_epsg_in_prj(shp_path, epsg)
     if fmt in ("gpkg", "both"):
-        gdf.to_file(os.path.join(outdir, f"{name}.gpkg"), driver="GPKG", layer=name)
+        gdf.to_file(os.path.join(outdir, f"{name}.gpkg"), driver="GPKG", layer=name,
+                    mode=mode)
 
 
 def print_tile_info(grid, code):
     col, row, level = grid.decode(code)
     if level > grid.max_level:
-        raise ValueError(f"Nível {level} além do nível mais fino da grade ({grid.max_level})")
+        raise ValueError(f"Level {level} is beyond the finest grid level ({grid.max_level})")
     xmin, ymin, xmax, ymax = grid.tile_bounds(col, row, level)
     print(f"tile:     {code}")
-    print(f"nível:    {grid.level_name(level)} ({grid.resolution(level):g} m, "
-          f"tile de {grid.tile_size(level):.0f} m)")
+    print(f"level:    {grid.level_name(level)} ({grid.resolution(level):g} m, "
+          f"{grid.tile_size(level):.0f} m tile)")
     print(f"col/row:  {col} {row}")
     print(f"bounds:   {xmin:.1f} {ymin:.1f} {xmax:.1f} {ymax:.1f}")
     bdc = grid.bdc_tile(col, row, level)
     if bdc:
         print(f"bdc_tile: BDC_{grid.bdc_alias(level)}_V2 {bdc}")
     if level:
-        print(f"pai:      {code[:-1]}")
+        print(f"parent:   {code[:-1]}")
     if level < grid.max_level:
-        print("filhos:  ", " ".join(code + d for d in QUAD_DIRS))
-    print("vizinhos:", " ".join(grid.neighbors(col, row, level)))
+        print("children:", " ".join(code + d for d in QUAD_DIRS))
+    print("neighbors:", " ".join(grid.neighbors(col, row, level)))
 
 
 # --------------------------------------------------------------------------
@@ -353,29 +396,29 @@ def print_tile_info(grid, code):
 # --------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(
-        description="Grade hierárquica quadtree na projeção BDC, com níveis "
-                    "idênticos a BDC_LG/MD/SM_V2.")
+        description="Hierarchical quadtree grid in the BDC projection, with "
+                    "levels identical to BDC_LG/MD/SM_V2.")
     ap.add_argument("--limit", default=str(DEFAULT_LIMIT),
-                    help="Vetor cujo BBOX (projetado na BDC) define a extensão. "
-                         "Padrão: Limits/equi7_sa_zone.gpkg (Equi7 SA).")
+                    help="Vector whose BBOX (projected to the BDC) sets the extent. "
+                         "Default: Limits/equi7_sa_zone.gpkg (Equi7 SA).")
     ap.add_argument("--bbox", nargs=4, type=float, metavar=("W", "S", "E", "N"),
-                    help="bbox em lon/lat no lugar de --limit.")
+                    help="lon/lat bbox instead of --limit.")
     ap.add_argument("--prefix", default=None,
-                    help="Prefixo dos códigos de tile. Padrão: campo 'name' do "
-                         f"limite (ex.: 'SA'), senão '{DEFAULT_PREFIX}'.")
+                    help="Tile code prefix. Default: the limit's 'name' field "
+                         f"(e.g. 'SA'), else '{DEFAULT_PREFIX}'.")
     ap.add_argument("--finer", type=int, default=0,
-                    help="Níveis extras abaixo da SM (5 m, 2.5 m, ...). Padrão: 0.")
+                    help="Extra levels below SM (5 m, 2.5 m, ...). Default: 0.")
     ap.add_argument("--clip", default=None,
-                    help="Vetor para manter só os tiles que o intersectam.")
+                    help="Vector: keep only the tiles that intersect it.")
     ap.add_argument("--clip-to-limit", action="store_true",
-                    help="Usa a própria geometria do --limit como --clip.")
+                    help="Use the --limit geometry itself as --clip.")
     ap.add_argument("--epsg", type=int, default=BDC_EPSG,
-                    help="Rótulo EPSG gravado no .prj. Padrão: 10857.")
+                    help="EPSG label written to the .prj. Default: 10857.")
     ap.add_argument("--format", choices=["shp", "gpkg", "both"], default="gpkg")
     ap.add_argument("--outdir", default="./output")
     ap.add_argument("--tile-info", default=None,
-                    help="Não gera nada: decodifica um código de tile (mesma "
-                         "--limit/--bbox/--prefix da geração).")
+                    help="Generate nothing: decode a tile code (use the same "
+                         "--limit/--bbox/--prefix as the generation).")
     args = ap.parse_args()
 
     if args.bbox:
@@ -399,13 +442,19 @@ def main():
 
     root = grid.tile_size(0)
     print(f"bbox BDC: {extent[0]:.1f} {extent[1]:.1f} {extent[2]:.1f} {extent[3]:.1f}")
-    print(f"raiz {prefix}: x={grid.root_x:.0f} y_top={grid.root_y:.0f} "
-          f"lado={root:.0f} m ({1 << grid.lg_depth} x {1 << grid.lg_depth} tiles LG)")
+    print(f"root {prefix}: x={grid.root_x:.0f} y_top={grid.root_y:.0f} "
+          f"side={root:.0f} m ({1 << grid.lg_depth} x {1 << grid.lg_depth} LG tiles)")
 
-    for level_name, gdf in generate_grids(grid, extent, clip_geom).items():
-        name = f"{prefix}_{level_name}"
-        save_grid(gdf, name, args.outdir, args.format, args.epsg)
-        print(f"{name}: {len(gdf)} tiles -> {args.outdir}/{name}.*")
+    if clip_geom is not None:
+        shapely.prepare(clip_geom)
+    for level in range(grid.max_level + 1):
+        name = f"{prefix}_{grid.level_name(level)}"
+        total = 0
+        for i, gdf in enumerate(iter_level(grid, level, extent, clip_geom)):
+            save_grid(gdf, name, args.outdir, args.format, args.epsg, append=i > 0)
+            total += len(gdf)
+        print(f"{name}: {total} tiles ({grid.tile_size(level):g} m) "
+              f"-> {args.outdir}/{name}.*", flush=True)
 
 
 if __name__ == "__main__":

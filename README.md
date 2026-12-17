@@ -1,234 +1,182 @@
-# BDC Grid Generator
+# GridGen — hierarchical BDC-compatible grid
 
-A single-file Python script that regenerates the Brazil Data Cube (BDC)
-hierarchical grids (`SM`/`MD`/`LG`, or any custom hierarchy), reproducing the
-exact math used by `cube_builder/grids.py`.
+A single-file Python script (`gridgen.py`) that generates a **quadtree grid**
+in the Brazil Data Cube projection (Albers Equal Area, label `EPSG:10857`),
+covering the bounding box of an area limit — by default the Equi7Grid South
+America zone (`Limits/equi7_sa_zone.gpkg`).
 
-The script is invoked as `gridgen.py` and can also replicate example grids from
-built-in presets such as `central_america` and `moz`.
+Three levels of the quadtree are **geometrically identical** to the official
+`BDC_LG_V2`, `BDC_MD_V2` and `BDC_SM_V2` grids (same vertices, same origin).
+The tests check every original tile.
 
-- Albers Equal Area (or Sinusoidal) projection
-- Same shared grid origin (`x_min_grid`/`y_max_grid`) across every level
-- `tile_size = resolution (m/pixel) x shape (pixels)`
+## Publication
 
-Validated against the real original `BDC_LG_V2`/`BDC_MD_V2`/`BDC_SM_V2`
-shapefiles: every original tile is reproduced with identical coordinates.
+This repository accompanies the paper:
 
-## Features
+> **A MULTI-RESOLUTION HIERARCHICAL SPATIAL GRID FOR EARTH OBSERVATION IMAGES
+> IN SOUTH AMERICA**
+> Rennan de Freitas Bezerra Marujo, Raphael Willian da Costa, Jeferson de Souza
+> Arcanjo, Julio Cesar Lima D'Alge, Laércio Massaru Namikawa, Édipo Henrique
+> Cremon, Gilberto Ribeiro de Queiroz and Karine Reis Ferreira.
+> XXII Simpósio Brasileiro de Sensoriamento Remoto (SBSR), Fortaleza, CE,
+> Brazil, April 25–28, 2027.
 
-- Regular and hierarchical grids, any number of levels
-- Built-in region presets (Brazil, South America) or any custom bbox/projection
-- Add coarser levels above the root (`--above`) or finer levels below it
-  (extra `--level` entries)
-- Parent-child tile relationships, compact hierarchical tile codes
-- Tile lookup: containment / neighbors (`--tile-info`)
-- Shapefile, GeoPackage, or both
+**Status:** accepted for presentation. It has not been published yet: it will
+appear in the SBSR 2027 proceedings (*Anais do XXII SBSR*). The full reference
+and link will be added here once they are available.
 
----
+If you use GridGen before then, please cite it as:
 
-## Installation
+```bibtex
+@inproceedings{gridgen_sbsr2027,
+  title     = {A Multi-Resolution Hierarchical Spatial Grid for Earth Observation Images in South America},
+  author    = {Marujo, Rennan de Freitas Bezerra and Costa, Raphael Willian da and
+               Arcanjo, Jeferson de Souza and D'Alge, Julio Cesar Lima and
+               Namikawa, La{\'e}rcio Massaru and Cremon, {\'E}dipo Henrique and
+               Queiroz, Gilberto Ribeiro de and Ferreira, Karine Reis},
+  booktitle = {Anais do XXII Simp{\'o}sio Brasileiro de Sensoriamento Remoto (SBSR)},
+  address   = {Fortaleza, CE, Brazil},
+  year      = {2027},
+  note      = {Accepted; to appear}
+}
+```
+
+## How it works
+
+1. The limit polygon is reprojected to BDC Albers. Only its **bbox** sets the
+   extent.
+2. The script picks the smallest root tile with side `LG × 2^k` that covers
+   that bbox and **starts on a vertex of the official LG grid**
+   (origin `x=2624000, y=11953600`).
+3. Each level splits the previous one 2×2. Because the root sits on the LG
+   grid, level `k` lands exactly on LG, `k+1` on MD and `k+2` on SM.
+
+Tiles are always whole, so the grid can extend past the limit's bbox.
+
+For the Equi7 SA zone, `k = 5` (root = 32 × 32 LG tiles = 13,516.8 km):
+
+| Level    | Resolution | Tile size  | Equals       |
+|----------|-----------:|-----------:|--------------|
+| `Z00`    | 1280 m     | 13516.8 km | root (1 tile)|
+| `Z01`    | 640 m      | 6758.4 km  |              |
+| `Z02`    | 320 m      | 3379.2 km  |              |
+| `Z03`    | 160 m      | 1689.6 km  |              |
+| `Z04`    | 80 m       | 844.8 km   |              |
+| `Z05_LG` | 40 m       | 422.4 km   | `BDC_LG_V2`  |
+| `Z06_MD` | 20 m       | 211.2 km   | `BDC_MD_V2`  |
+| `Z07_SM` | 10 m       | 105.6 km   | `BDC_SM_V2`  |
+| `Z08`... | 5 m, ...   |            | `--finer N`  |
+
+(Resolution assumes a 10560 × 10560 px tile, as in BDC.)
+
+## Tile naming (quadkey)
+
+`code = zone prefix + quadkey`, one digit per level below the root:
+
+```
+0 = NW  1 = NE
+2 = SW  3 = SE
+
+SA          root (Z00)
+SA2         Z01, south-west quadrant
+SA03311     Z05 (LG)  — same tile as BDC_LG_V2 "000002"
+SA0331123   Z07 (SM)
+```
+
+- **Level**: the quadkey length.
+- **Parent**: the code minus its last digit.
+- **Containment**: prefix match (`"SA0331123".startswith("SA03311")`).
+- **`bdc_tile` attribute**: on LG/MD/SM layers, the official BDC name
+  (`hhhvvv`) when the tile exists in the original scheme. It is empty for
+  tiles west or north of the BDC origin.
+
+Attributes: `tile`, `parent`, `level`, `col`, `row`, `res_m`
+(+ `bdc_tile` on LG/MD/SM).
+
+### Example: one BDC_SM tile and its children
+
+![BDC_SM tile 024022 (SA1232320) and its four Z08 children](docs/img/sm_024022_subdivision.png)
+
+**(a)** Level `Z07`, which coincides with `BDC_SM_V2` (105.6 km tiles, 10 m
+pixels). Each cell shows both names of the same tile: the official BDC name
+(`hhhvvv`, top) and the GridGen quadkey (bottom). The highlighted tile is
+`BDC_SM 024022`, i.e. `SA1232320`, whose `Z06` (`BDC_MD`) parent is
+`SA123232`. Only three of its eight neighbours (`SA1232321`, `SA1232322`,
+`SA1232323`) share that parent; the others belong to `SA123221`, `SA123223`
+and `SA123230`. Adjacent tiles therefore do not always share a long prefix,
+but a shared prefix always means containment in the same parent tile.
+
+**(b)** The same tile split into level `Z08` (52.8 km tiles, 5 m pixels,
+generated with `--finer 1`). The children are named by appending one digit to
+the parent code, following the order `0 = NW`, `1 = NE`, `2 = SW`, `3 = SE`.
+Every level below `SM` is built the same way, so finer levels stay nested in
+the official BDC tiles and remain addressable by prefix.
+
+Coordinates are in the BDC Albers projection (EPSG:10857 label), in km. The
+figure is made by [`figures/plot_sm_subdivision.py`](figures/plot_sm_subdivision.py)
+(`python figures/plot_sm_subdivision.py`, requires `matplotlib`); the script
+writes PNG and PDF into `figures/`, and the copy shown here is kept in
+`docs/img/`.
+
+## Usage
 
 ```bash
 pip install geopandas shapely pyproj
+
+python gridgen.py                               # Equi7 SA, Z00..Z07, GeoPackage in ./output
+python gridgen.py --format shp --outdir ./out   # shapefile (.prj tagged EPSG 10857)
+python gridgen.py --finer 2                     # adds Z08 (5 m) and Z09 (2.5 m)
+python gridgen.py --clip-to-limit               # keep only tiles touching the Equi7 polygon
+python gridgen.py --limit other.gpkg --prefix XX
+python gridgen.py --bbox -74 -34 -28 6 --prefix BR
+python gridgen.py --tile-info SA03311           # bounds, parent, children, neighbors, bdc_tile
 ```
 
----
+Output files: `{prefix}_{level}.gpkg|shp`, e.g. `SA_Z05_LG.gpkg`.
 
-## Basic usage
-
-Regenerate the 3 official BDC grids (`G`=LG, `H`=MD, `I`=SM) for Brazil,
-saved as GeoPackage in `./output`:
-
-```bash
-python3 gridgen.py
-```
-
-Shapefile instead (or both formats):
-
-```bash
-python3 gridgen.py --format shp
-python3 gridgen.py --format both
-```
-
-Custom EPSG label and output folder:
-
-```bash
-python3 gridgen.py --epsg 100001 --outdir ./saida
-```
-
-Clip to a territory outline (so the result matches the official shapefiles
-tile-for-tile at the border, instead of a rectangular bbox):
-
-```bash
-python3 gridgen.py --clip brasil.shp
-```
-
----
-
-## Region / area
-
-Use a built-in preset:
-
-```bash
-python3 gridgen.py --region brasil          # default
-python3 gridgen.py --region america_do_sul  # whole South America continent + nearby islands
-```
-
-`america_do_sul` deliberately reuses Brazil's exact meridian/standard
-parallels and is anchored to Brazil's own origin — so every tile inside
-Brazil comes out geometrically identical to the official `BDC_LG_V2`/`MD`/`SM`,
-and the bigger region just adds tiles around it.
-
-Or define your own area anywhere in the world:
-
-```bash
-python3 gridgen.py --bbox -10 35 40 70 --meridian 15 --lat0 50 --lat1 40 --lat2 60
-```
-
-`--bbox`/`--meridian`/`--lat0`/`--lat1`/`--lat2`, when given, always take
-priority over `--region`.
-
----
-
-## Levels: coarser (`--above`) and finer (`--level`)
-
-The default hierarchy is `G` (40m, the old LG) → `H` (20m, MD) → `I` (10m, SM).
-Levels use a single-letter naming scheme anchored at `G`: levels **coarser**
-than G walk backwards through the alphabet (`F, E, D, C, B, A`), levels
-**finer** than I walk forward (`J, K, L, ...`).
-
-### Adding coarser levels above G (quadtree pyramid: 1, 4, 16, 64... tiles)
-
-`--above N` inserts N levels above the first defined level automatically,
-doubling the tile size (1/4 the tiles) at each step:
-
-```bash
-python3 gridgen.py --above 3
-# generates: D (320m) -> E (160m) -> F (80m) -> G (40m) -> H -> I
-```
-
-The more `--above`, the closer the top level gets to "a single tile covering
-the whole region" — and the shorter its tile codes get, since the root
-code's digit width auto-adjusts to however many root tiles actually exist
-(e.g. `--above 6` over South America leaves only 4 root tiles: codes `00`,
-`01`, `10`, `11`).
-
-### Adding finer levels below I
-
-There's no `--below` flag (finer levels aren't a fixed doubling pyramid the
-way coarser ones are), so you define the full hierarchy yourself with
-`--level` — note it **replaces** the whole list, so repeat G/H/I too:
-
-```bash
-python3 gridgen.py --region america_do_sul \
-  --level G:40 --level H:20 --level I:10 \
-  --level J:5 --level K:2.5 --level L:1.25 --level M:0.625
-```
-
-Each level here just halves the previous resolution, continuing the
-letter sequence naturally. The only rule: the ratio between consecutive
-levels' resolutions must be a whole number (here always 2).
-
-`--level` also works for completely custom hierarchies, independent of the
-BDC letter scheme:
-
-```bash
-python3 gridgen.py --level MEU_LG:40 --level MEU_MD:20 --level MEU_SM:10
-```
-
----
-
-## Tile naming
-
-The root level (the coarsest level actually being generated) gets a numeric
-code `{ix}{iy}`, its digit width sized to fit however many root tiles exist
-in this run (e.g. only 4 root tiles → 1 digit each → `00`, `01`, `10`, `11`).
-
-Each finer level appends **one letter** (a-z) to its parent's code,
-indicating which of the 4 sub-cells (2x2) it is in:
-
-```
-0001            <- root
-0001a           <- child (1 letter added)
-0001aa          <- grandchild (1 more letter)
-```
-
-This makes containment and neighbor lookups trivial from the string alone:
-
-- **Containment**: `"0001aa".startswith("0001")` → it's inside tile `"0001"`
-- **Neighbors**: decode `(ix, iy)` and compare against `ix±1, iy±1`
-  (the `get_neighbors` function does this automatically)
-
-Factors greater than 5 (rare — most levels use factor 2) don't fit in a
-single letter (5x5=25 <= 26 letters) and fall back to the old fixed-width
-numeric `dx+dy` suffix.
-
----
-
-## Tile lookup
-
-Decode a tile code — parent and neighbors — without generating anything:
-
-```bash
-python3 gridgen.py --tile-info 0001aa
-```
-
----
-
-## Recreating example grids from the originals folder
-
-You can regenerate example grids from built-in presets without changing the
-default Brazil workflow:
-
-```bash
-python3 gridgen.py --replicate bdc
-python3 gridgen.py --replicate central_america
-python3 gridgen.py --replicate moz
-```
-
-When `--replicate` is used, the script applies the built-in region parameters
-for that preset and writes the outputs to `./output/<preset-name>` unless you
-pass `--outdir` explicitly.
-
----
+The root position depends on the limit's bbox, so `--tile-info` needs the same
+`--limit`/`--bbox`/`--prefix` that was used for generation.
 
 ## Command-line reference
 
 ```
---level NAME:RES     name:resolution_in_meters, coarsest to finest. Repeatable.
-                     Default: the 3 official BDC levels (G/H/I).
---above N            Insert N levels coarser than the first --level, doubling
-                     the tile each step. Default: 0.
---region NAME        brasil (default) | america_do_sul
---bbox W S E N       Overrides --region's bbox.
---meridian DEG       Overrides --region's central meridian.
---lat0 / --lat1 / --lat2 DEG
-                     Albers origin latitude / standard parallels (aea only).
-                     Override --region's values.
---shape W H          Reference pixel shape. Default: 10560 10560.
---projection         aea (Albers, default) | sinu (Sinusoidal)
---epsg N             Projection label written into the .prj (doesn't need to
-                     be a real registered EPSG). Default: 10857.
---format             shp | gpkg (default) | both
---outdir DIR         Output folder. Default: ./output
---clip PATH          Vector file (shp/gpkg/geojson) to clip the grids by.
---tile-info CODE     Decode a tile code (parent + neighbors) and exit.
---replicate NAME
-                     Recreate an example grid from a built-in preset
-                     (bdc, central_america, moz).
+--limit PATH       Vector whose bbox (in BDC Albers) sets the extent.
+                   Default: Limits/equi7_sa_zone.gpkg
+--bbox W S E N     Lon/lat bbox instead of --limit.
+--prefix STR       Tile code prefix. Default: the limit's 'name' field (SA), else Q.
+--finer N          Extra levels below SM. Default: 0.
+--clip PATH        Keep only tiles intersecting this vector.
+--clip-to-limit    Use the --limit polygon itself as --clip.
+--epsg N           EPSG label written to the .prj. Default: 10857.
+--format           shp | gpkg (default) | both
+--outdir DIR       Default: ./output
+--tile-info CODE   Decode a tile code and exit.
 ```
 
----
+## Tests
 
-## Requirements
+```bash
+python -m pytest tests/
+```
 
-- Python ≥ 3.10
-- GeoPandas
-- Shapely
-- PyProj
+The tests that compare the `LG`/`MD`/`SM` levels with the official
+`BDC_LG_V2`, `BDC_MD_V2` and `BDC_SM_V2` shapefiles need those files in
+`originais/BDC/BDC_{LG,MD,SM}_V2/`. That folder is not versioned: when it is
+missing, these tests are skipped and the others still run.
 
----
+## Equi7Grid attribution
+
+The default limit, [`Limits/equi7_sa_zone.gpkg`](Limits/), is the South America
+zone of the [Equi7Grid](https://github.com/TUW-GEO/Equi7Grid) (© TU Wien),
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The
+geometry was extracted unchanged and saved as a GeoPackage; see
+[`Limits/README.md`](Limits/README.md) for details.
+
+> Bauer-Marschallinger, B., Sabel, D., & Wagner, W. (2014). Optimisation of
+> global grids for high-resolution remote sensing data. *Computers &
+> Geosciences*, 72, 84–93. https://doi.org/10.1016/j.cageo.2014.07.005
 
 ## License
 
-MIT
+GridGen is released under the GNU GPL v3; see [`LICENSE`](LICENSE). The file
+`Limits/equi7_sa_zone.gpkg` keeps its original CC BY 4.0 license.
