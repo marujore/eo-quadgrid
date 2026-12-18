@@ -225,3 +225,5 @@ originais/
 # outputs of figures/plot_sm_subdivision.py (a copy for the README is in docs/img/)
 figures/sm_024022_subdivision.png
 figures/sm_024022_subdivision.pdf
+release/
+release_notes.md

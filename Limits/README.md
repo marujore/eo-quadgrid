@@ -19,5 +19,5 @@ Reference: Bauer-Marschallinger, B., Sabel, D., & Wagner, W. (2014).
 Optimisation of global grids for high-resolution remote sensing data.
 *Computers & Geosciences*, 72, 84–93. <https://doi.org/10.1016/j.cageo.2014.07.005>
 
-The CC BY 4.0 terms apply to this file only; the rest of GridGen is under the
+The CC BY 4.0 terms apply to this file only; the rest of eo-quadgrid is under the
 license in the repository's `LICENSE` file.

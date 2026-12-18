@@ -1,4 +1,6 @@
-# GridGen — hierarchical BDC-compatible grid
+# eo-quadgrid — hierarchical quadtree grid for Earth observation
+
+*Formerly `GridGen`; links to `github.com/marujore/GridGen` redirect here.*
 
 A single-file Python script (`gridgen.py`) that generates a **quadtree grid**
 in the Brazil Data Cube projection (Albers Equal Area, label `EPSG:10857`),
@@ -25,10 +27,10 @@ This repository accompanies the paper:
 appear in the SBSR 2027 proceedings (*Anais do XXII SBSR*). The full reference
 and link will be added here once they are available.
 
-If you use GridGen before then, please cite it as:
+If you use eo-quadgrid before then, please cite it as:
 
 ```bibtex
-@inproceedings{gridgen_sbsr2027,
+@inproceedings{marujo2027sbsr,
   title     = {A Multi-Resolution Hierarchical Spatial Grid for Earth Observation Images in South America},
   author    = {Marujo, Rennan de Freitas Bezerra and Costa, Raphael Willian da and
                Arcanjo, Jeferson de Souza and D'Alge, Julio Cesar Lima and
@@ -99,7 +101,7 @@ Attributes: `tile`, `parent`, `level`, `col`, `row`, `res_m`
 
 **(a)** Level `Z07`, which coincides with `BDC_SM_V2` (105.6 km tiles, 10 m
 pixels). Each cell shows both names of the same tile: the official BDC name
-(`hhhvvv`, top) and the GridGen quadkey (bottom). The highlighted tile is
+(`hhhvvv`, top) and the eo-quadgrid quadkey (bottom). The highlighted tile is
 `BDC_SM 024022`, i.e. `SA1232320`, whose `Z06` (`BDC_MD`) parent is
 `SA123232`. Only three of its eight neighbours (`SA1232321`, `SA1232322`,
 `SA1232323`) share that parent; the others belong to `SA123221`, `SA123223`
@@ -178,5 +180,5 @@ geometry was extracted unchanged and saved as a GeoPackage; see
 
 ## License
 
-GridGen is released under the GNU GPL v3; see [`LICENSE`](LICENSE). The file
+eo-quadgrid is released under the GNU GPL v3; see [`LICENSE`](LICENSE). The file
 `Limits/equi7_sa_zone.gpkg` keeps its original CC BY 4.0 license.
